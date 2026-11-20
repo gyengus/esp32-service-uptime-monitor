@@ -84,6 +84,25 @@ def pack_web_action(source, target, env):
         f.write(zip_bytes)
     print(f"[PACK_WEB] Created {out_zip} ({len(zip_bytes)} bytes)\n")
 
+def fetch_ota_challenge_headers(esp_host, ota_token, context=""):
+    if not ota_token or len(ota_token) < 8:
+        raise RuntimeError("OTA token is required (min. 8 characters). Set ESP_OTA_TOKEN / OTA_TOKEN or otaToken in config.json.")
+    import hmac
+    import hashlib
+    import json
+    challenge_url = f"http://{esp_host}/ota/challenge"
+    with urllib.request.urlopen(challenge_url, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    nonce = data.get("nonce", "")
+    if not nonce:
+        raise RuntimeError("Failed to obtain OTA challenge nonce")
+    sig = hmac.new(ota_token.encode("utf-8"), f"{nonce}:{context}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return {
+        "X-OTA-Nonce": nonce,
+        "X-OTA-Signature": sig,
+    }
+
+
 def upload_web_action(source, target, env):
     project_dir = env.get("PROJECT_DIR", ".")
     web_dir = os.path.join(project_dir, "web")
@@ -103,12 +122,14 @@ def upload_web_action(source, target, env):
     body.extend(zip_bytes)
     body.extend(f"\r\n--{boundary}--\r\n".encode("utf-8"))
 
+    ota_token = resolve_ota_token(project_dir)
+    auth_headers = fetch_ota_challenge_headers(esp_host, ota_token, "web")
+
     req = urllib.request.Request(url, data=bytes(body), method="POST")
     req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
     req.add_header("Content-Length", str(len(body)))
-    ota_token = resolve_ota_token(project_dir)
-    if ota_token:
-        req.add_header("X-PlatformIO-Upload", ota_token)
+    for k, v in auth_headers.items():
+        req.add_header(k, v)
 
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
@@ -147,9 +168,7 @@ def upload_firmware_ota_action(source, target, env):
         import requests
 
     ota_token = resolve_ota_token(project_dir)
-    ota_headers = {}
-    if ota_token:
-        ota_headers["X-PlatformIO-Upload"] = ota_token
+    ota_headers = fetch_ota_challenge_headers(esp_host, ota_token, md5)
     start_url = f"http://{esp_host}/ota/start?mode=fr&hash={md5}"
     try:
         resp = requests.get(start_url, headers=ota_headers, timeout=15)
@@ -165,6 +184,7 @@ def upload_firmware_ota_action(source, target, env):
     upload_url = f"http://{esp_host}/ota/upload"
     print(f"[OTA_UPLOAD] Streaming firmware upload to {upload_url}...")
     try:
+        upload_auth_headers = fetch_ota_challenge_headers(esp_host, ota_token, md5)
         with open(firmware_path, "rb") as f:
             encoder = MultipartEncoder(fields={
                 "MD5": md5,
@@ -174,8 +194,7 @@ def upload_firmware_ota_action(source, target, env):
                 "Content-Type": encoder.content_type,
                 "Content-Length": str(encoder.len),
             }
-            if ota_token:
-                headers["X-PlatformIO-Upload"] = ota_token
+            headers.update(upload_auth_headers)
             resp = requests.post(upload_url, data=encoder, headers=headers, timeout=90)
             if resp.status_code != 200:
                 print(f"[OTA_UPLOAD] Upload failed: {resp.status_code} {resp.text}")

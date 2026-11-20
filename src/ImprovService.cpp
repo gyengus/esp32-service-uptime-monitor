@@ -222,7 +222,7 @@ void ImprovService::handleWifiSettings(Stream& stream, const uint8_t* data, size
 
     _provisionedInSession = true;
     isConfigFunctionsEnabled = true;
-    resetConfigModeActivity();
+    startConfigModeSession();
 
     String url = getDeviceUrl();
     sendState(stream, improv::STATE_PROVISIONED);

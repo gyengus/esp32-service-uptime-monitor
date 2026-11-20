@@ -21,24 +21,17 @@
 #include "SystemInfo.h"
 #include "WebArchiveExtractor.h"
 #include "WebSecurity.h"
+#include "SecurityCrypto.h"
 
 static PSRAMAllocator psramAllocator;
 
 static const size_t MAX_CONFIG_BODY_SIZE = 4096;
 static const size_t MAX_ENTITY_BODY_SIZE = 4096;
-static const size_t MAX_RESTORE_BODY_SIZE = 32768;
+static const size_t MAX_RESTORE_BODY_SIZE = 65536;
 
 static uint8_t failedOtaAttempts = 0;
 static uint32_t otaLockoutUntil = 0;
-
-static bool constantTimeCompare(const String &a, const String &b) {
-    if (a.length() != b.length()) return false;
-    volatile uint8_t result = 0;
-    for (size_t i = 0; i < a.length(); i++) {
-        result |= (a[i] ^ b[i]);
-    }
-    return result == 0;
-}
+static const uint32_t OTA_NONCE_TTL_MS = 30000;
 
 static bool isConfigAuthorized(AsyncWebServerRequest *request = nullptr) {
     if (!isConfigFunctionsEnabled && !isAPMode) {
@@ -53,39 +46,65 @@ static bool isConfigAuthorized(AsyncWebServerRequest *request = nullptr) {
     return true;
 }
 
-static bool isUploadAuthorized(AsyncWebServerRequest *request) {
+bool Api::verifyUploadChallenge(AsyncWebServerRequest *request, const String& expectedContext) {
     if (isAPMode) {
         return false;
     }
-    if (isConfigAuthorized(request)) {
-        return true;
+    if (request != nullptr && !WebSecurity::isRequestOriginTrusted(request)) {
+        return false;
     }
-    if (request && request->hasHeader("X-PlatformIO-Upload")) {
-        uint32_t now = millis();
-        if (failedOtaAttempts >= 5) {
-            if ((int32_t)(now - otaLockoutUntil) < 0) {
-                Logger.warning(MAINLOG, "OTA token verification locked out due to repeated failures");
-                return false;
+
+    uint32_t now = millis();
+    if (failedOtaAttempts >= 5) {
+        if ((int32_t)(now - otaLockoutUntil) < 0) {
+            Logger.warning(MAINLOG, "OTA authentication locked out due to repeated failures");
+            return false;
+        }
+        failedOtaAttempts = 0;
+    }
+
+    String otaToken = config.getOtaToken();
+    if (otaToken.length() < 8) {
+        Logger.warning(MAINLOG, "OTA upload rejected: OTA token is not configured (min. 8 chars)");
+        return false;
+    }
+
+    if (request && request->hasHeader("X-OTA-Nonce") && request->hasHeader("X-OTA-Signature")) {
+        const AsyncWebHeader *nonceHeader = request->getHeader("X-OTA-Nonce");
+        String nonce = nonceHeader ? nonceHeader->value() : "";
+        const AsyncWebHeader *sigHeader = request->getHeader("X-OTA-Signature");
+        String sig = sigHeader ? sigHeader->value() : "";
+        sig.toLowerCase();
+
+        bool nonceValid = false;
+        if (nonce.length() == 32) {
+            for (size_t i = 0; i < OTA_NONCE_SLOTS; i++) {
+                if (_otaNonces[i].nonce.length() == 32 &&
+                    SecurityCrypto::constantTimeEquals(nonce, _otaNonces[i].nonce)) {
+                    nonceValid = ((int32_t)(now - _otaNonces[i].expiry) <= 0);
+                    // Single-use nonce: invalidate matched slot immediately
+                    _otaNonces[i].nonce = "";
+                    _otaNonces[i].expiry = 0;
+                    break;
+                }
             }
-            failedOtaAttempts = 0;
         }
 
-        String otaToken = config.getOtaToken();
-        if (otaToken.length() >= 8) {
-            const AsyncWebHeader *h = request->getHeader("X-PlatformIO-Upload");
-            if (h != nullptr && constantTimeCompare(h->value(), otaToken)) {
+        if (nonceValid) {
+            String expectedSig = SecurityCrypto::hmacSha256Hex(otaToken, nonce + ":" + expectedContext);
+            if (expectedSig.length() == 64 && SecurityCrypto::constantTimeEquals(sig, expectedSig)) {
                 failedOtaAttempts = 0;
                 return true;
             }
         }
-        failedOtaAttempts++;
-        if (failedOtaAttempts >= 5) {
-            otaLockoutUntil = millis() + 60000;
-            Logger.warning(MAINLOG, "OTA token verification failed (attempt %u/5), locking out for 60s", failedOtaAttempts);
-        } else {
-            Logger.warning(MAINLOG, "OTA token verification failed (attempt %u/5)", failedOtaAttempts);
-        }
-        return false;
+    }
+
+    failedOtaAttempts++;
+    if (failedOtaAttempts >= 5) {
+        otaLockoutUntil = millis() + 60000;
+        Logger.warning(MAINLOG, "OTA authentication failed (attempt %u/5), locking out for 60s", failedOtaAttempts);
+    } else {
+        Logger.warning(MAINLOG, "OTA authentication failed (attempt %u/5)", failedOtaAttempts);
     }
     return false;
 }
@@ -155,6 +174,16 @@ void Api::registerConfigEndpoints() {
             return;
         }
 
+        String backupPassword = "";
+        if (request->hasHeader("X-Backup-Password")) {
+            const AsyncWebHeader* pwHeader = request->getHeader("X-Backup-Password");
+            if (pwHeader) backupPassword = pwHeader->value();
+        }
+        if (backupPassword.length() < 4) {
+            request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Backup password required (min. 4 characters)\"}");
+            return;
+        }
+
         String configJson = storage.readFile(CONFIG_FILE_PATH);
         String entitiesJson = storage.readFile(ENTITIES_FILE_PATH);
 
@@ -176,9 +205,15 @@ void Api::registerConfigEndpoints() {
         String backupJson;
         serializeJson(doc, backupJson);
 
+        String encryptedJson;
+        if (!SecurityCrypto::encryptBackupJson(backupJson, backupPassword, encryptedJson)) {
+            request->send(500, "application/json", "{\"status\":\"error\",\"message\":\"Failed to encrypt backup\"}");
+            return;
+        }
+
         AsyncResponseStream *response = request->beginResponseStream("application/json");
         response->addHeader("Cache-Control", "no-store");
-        response->print(backupJson);
+        response->print(encryptedJson);
         request->send(response);
     });
 
@@ -259,6 +294,28 @@ void Api::registerConfigEndpoints() {
                 request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid JSON\"}");
                 delete body; request->_tempObject = nullptr;
                 return;
+            }
+
+            if (doc["encrypted"] | false) {
+                String backupPassword = "";
+                if (request->hasHeader("X-Backup-Password")) {
+                    const AsyncWebHeader* pwHeader = request->getHeader("X-Backup-Password");
+                    if (pwHeader) backupPassword = pwHeader->value();
+                }
+                String decryptedJson;
+                if (!SecurityCrypto::decryptBackupObject(doc.as<JsonObjectConst>(), backupPassword, decryptedJson)) {
+                    Logger.warning(MAINLOG, "Restore failed: invalid backup password or corrupted encrypted backup");
+                    request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid backup password or corrupted encrypted backup\"}");
+                    delete body; request->_tempObject = nullptr;
+                    return;
+                }
+                doc.clear();
+                error = deserializeJson(doc, decryptedJson);
+                if (error) {
+                    request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Decrypted backup is not valid JSON\"}");
+                    delete body; request->_tempObject = nullptr;
+                    return;
+                }
             }
 
             JsonObject root = doc.as<JsonObject>();
@@ -781,11 +838,17 @@ void Api::registerConfigEndpoints() {
      *     summary: Upload and extract a web.zip UI archive into storage
      *     parameters:
      *       - in: header
-     *         name: X-PlatformIO-Upload
-     *         required: false
+     *         name: X-OTA-Nonce
+     *         required: true
      *         schema:
      *           type: string
-     *         description: Optional header used by PlatformIO uploadweb script to bypass lock
+     *         description: Single-use 32-character hex nonce from GET /ota/challenge
+     *       - in: header
+     *         name: X-OTA-Signature
+     *         required: true
+     *         schema:
+     *           type: string
+     *         description: HMAC-SHA256 hex signature of "<nonce>:web" keyed with otaToken
      *     requestBody:
      *       required: true
      *       content:
@@ -811,7 +874,13 @@ void Api::registerConfigEndpoints() {
      *         description: Storage unavailable or extraction failed
      */
     server.on("/api/web/upload-archive", HTTP_POST, [](AsyncWebServerRequest *request) {
-        if (!isUploadAuthorized(request)) {
+        bool* authPtr = static_cast<bool*>(request->_tempObject);
+        bool authorized = (authPtr != nullptr && *authPtr);
+        if (authPtr) {
+            delete authPtr;
+            request->_tempObject = nullptr;
+        }
+        if (!authorized) {
             request->send(403, "application/json", "{\"status\":\"error\",\"message\":\"Forbidden\"}");
             return;
         }
@@ -833,8 +902,6 @@ void Api::registerConfigEndpoints() {
         bool success = WebArchiveExtractor::extractZipArchive("/web_update_tmp.zip", WEB_UI_PATH);
         if (success) {
             storage.writeFile(String(WEB_UI_PATH) + "/.version", String(FIRMWARE_VERSION) + "-" + String(COMMIT_HASH));
-            isConfigFunctionsEnabled = true;
-            resetConfigModeActivity();
         }
 
         storage.deleteFile("/web_update_tmp.zip");
@@ -850,17 +917,26 @@ void Api::registerConfigEndpoints() {
         } else {
             request->send(500, "application/json", "{\"status\":\"error\",\"message\":\"Failed to extract web archive\"}");
         }
-    }, [](AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final) {
-        if (!isUploadAuthorized(request)) {
-            return;
-        }
-        if (!storage.isAvailable()) {
-            return;
-        }
-
+    }, [this](AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final) {
         if (index == 0) {
+            bool authorized = verifyUploadChallenge(request, "web");
+            request->_tempObject = new bool(authorized);
+            request->onDisconnect([request]() {
+                if (request->_tempObject) {
+                    delete static_cast<bool*>(request->_tempObject);
+                    request->_tempObject = nullptr;
+                }
+            });
+            if (!authorized || !storage.isAvailable()) {
+                return;
+            }
             Logger.info(MAINLOG, "Receiving web archive: %s", filename.c_str());
             request->_tempFile = storage.getFile("/web_update_tmp.zip", FILE_WRITE);
+        }
+
+        bool* authPtr = static_cast<bool*>(request->_tempObject);
+        if (!authPtr || !(*authPtr) || !storage.isAvailable()) {
+            return;
         }
 
         if (request->_tempFile) {
@@ -894,6 +970,41 @@ void Api::restoreOtaState() {
 void Api::registerOtaEndpoints() {
     /**
      * @openapi
+     * /ota/challenge:
+     *   get:
+     *     tags: [Updates]
+     *     summary: Issue a single-use nonce for HMAC-SHA256 OTA authentication
+     *     responses:
+     *       '200':
+     *         description: Nonce issued
+     *       '403':
+     *         description: Forbidden in AP mode or untrusted origin
+     */
+    server.on("/ota/challenge", HTTP_GET, [this](AsyncWebServerRequest *request) {
+        if (isAPMode || (request != nullptr && !WebSecurity::isRequestOriginTrusted(request))) {
+            request->send(403, "application/json", "{\"status\":\"error\",\"message\":\"Forbidden\"}");
+            return;
+        }
+        uint8_t nonceBytes[16];
+        SecurityCrypto::randomBytes(nonceBytes, sizeof(nonceBytes));
+        String issuedNonce = SecurityCrypto::toHex(nonceBytes, sizeof(nonceBytes));
+        _otaNonces[_otaNonceWriteIdx].nonce = issuedNonce;
+        _otaNonces[_otaNonceWriteIdx].expiry = millis() + OTA_NONCE_TTL_MS;
+        _otaNonceWriteIdx = (_otaNonceWriteIdx + 1) % OTA_NONCE_SLOTS;
+
+        JsonDocument doc;
+        doc["nonce"] = issuedNonce;
+        doc["expiresIn"] = OTA_NONCE_TTL_MS / 1000;
+        String out;
+        serializeJson(doc, out);
+        AsyncResponseStream *response = request->beginResponseStream("application/json");
+        response->addHeader("Cache-Control", "no-store");
+        response->print(out);
+        request->send(response);
+    });
+
+    /**
+     * @openapi
      * /ota/start:
      *   get:
      *     tags: [Updates]
@@ -914,11 +1025,17 @@ void Api::registerOtaEndpoints() {
      *           type: string
      *         description: Optional 32-character hexadecimal MD5 checksum of the firmware binary
      *       - in: header
-     *         name: X-PlatformIO-Upload
-     *         required: false
+     *         name: X-OTA-Nonce
+     *         required: true
      *         schema:
      *           type: string
-     *         description: Optional header used by PlatformIO OTA upload script to bypass lock
+     *         description: Single-use 32-character hex nonce from GET /ota/challenge
+     *       - in: header
+     *         name: X-OTA-Signature
+     *         required: true
+     *         schema:
+     *           type: string
+     *         description: HMAC-SHA256 hex signature of "<nonce>:<hash>" keyed with otaToken
      *     responses:
      *       '200':
      *         description: OTA session ready
@@ -929,12 +1046,19 @@ void Api::registerOtaEndpoints() {
      *       '400':
      *         description: Invalid OTA mode or MD5 checksum format
      *       '403':
-     *         description: Configuration mode disabled
+     *         description: Forbidden (missing/invalid OTA signature or AP mode)
      *       '409':
      *         description: Another OTA update is already in progress
      */
     server.on("/ota/start", HTTP_GET, [this](AsyncWebServerRequest *request) {
-        if (!isUploadAuthorized(request)) {
+        String hash = "";
+        if (request->hasParam("hash")) {
+            hash = request->getParam("hash")->value();
+            hash.trim();
+            hash.toLowerCase();
+        }
+
+        if (!verifyUploadChallenge(request, hash)) {
             request->send(403, "application/json", "{\"status\":\"error\",\"message\":\"Forbidden\"}");
             return;
         }
@@ -947,17 +1071,9 @@ void Api::registerOtaEndpoints() {
             }
         }
 
-        String hash = "";
-        if (request->hasParam("hash")) {
-            hash = request->getParam("hash")->value();
-            hash.trim();
-            if (hash.length() > 0) {
-                if (!isValidMd5Hex(hash)) {
-                    request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid MD5 hash format\"}");
-                    return;
-                }
-                hash.toLowerCase();
-            }
+        if (hash.length() > 0 && !isValidMd5Hex(hash)) {
+            request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid MD5 hash format\"}");
+            return;
         }
 
         if (Update.isRunning() || isOtaUpdating) {
@@ -980,11 +1096,17 @@ void Api::registerOtaEndpoints() {
      *     summary: Upload and flash a firmware binary via native ESP32 OTA
      *     parameters:
      *       - in: header
-     *         name: X-PlatformIO-Upload
-     *         required: false
+     *         name: X-OTA-Nonce
+     *         required: true
      *         schema:
      *           type: string
-     *         description: Optional header used by PlatformIO OTA upload script to bypass lock
+     *         description: Single-use 32-character hex nonce from GET /ota/challenge
+     *       - in: header
+     *         name: X-OTA-Signature
+     *         required: true
+     *         schema:
+     *           type: string
+     *         description: HMAC-SHA256 hex signature of "<nonce>:<hash>" keyed with otaToken
      *     requestBody:
      *       required: true
      *       content:
@@ -1010,12 +1132,18 @@ void Api::registerOtaEndpoints() {
      *       '400':
      *         description: Empty firmware image or invalid request
      *       '403':
-     *         description: Configuration mode disabled
+     *         description: Forbidden (missing/invalid OTA signature or AP mode)
      *       '500':
      *         description: OTA flash initialization, write, or verification failed
      */
     server.on("/ota/upload", HTTP_POST, [this](AsyncWebServerRequest *request) {
-        if (!isUploadAuthorized(request)) {
+        bool* authPtr = static_cast<bool*>(request->_tempObject);
+        bool authorized = (authPtr != nullptr && *authPtr);
+        if (authPtr) {
+            delete authPtr;
+            request->_tempObject = nullptr;
+        }
+        if (!authorized) {
             request->send(403, "application/json", "{\"status\":\"error\",\"message\":\"Forbidden\"}");
             return;
         }
@@ -1055,11 +1183,36 @@ void Api::registerOtaEndpoints() {
         shouldRestart = true;
         request->send(200, "application/json", "{\"status\":\"success\",\"message\":\"Firmware updated successfully. Rebooting...\"}");
     }, [this](AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final) {
-        if (!isUploadAuthorized(request)) {
-            return;
-        }
-
         if (index == 0) {
+            String expectedMd5 = _pendingOtaMd5;
+            if (expectedMd5.length() == 0 && request->hasParam("MD5", true)) {
+                String md5Param = request->getParam("MD5", true)->value();
+                md5Param.trim();
+                if (md5Param.length() > 0 && isValidMd5Hex(md5Param)) {
+                    md5Param.toLowerCase();
+                    expectedMd5 = md5Param;
+                }
+            }
+            bool authorized = verifyUploadChallenge(request, expectedMd5);
+            request->_tempObject = new bool(authorized);
+            request->onDisconnect([this, request]() {
+                if (request->_tempObject) {
+                    delete static_cast<bool*>(request->_tempObject);
+                    request->_tempObject = nullptr;
+                }
+                if (isOtaUpdating && !shouldRestart) {
+                    Logger.warning(MAINLOG, "OTA client disconnected mid-upload, aborting update...");
+                    if (Update.isRunning()) {
+                        Update.abort();
+                    }
+                    restoreOtaState();
+                    _pendingOtaMd5 = "";
+                }
+            });
+            if (!authorized) {
+                return;
+            }
+
             _otaUploadError = "";
             _otaReceivedBytes = 0;
 
@@ -1096,17 +1249,6 @@ void Api::registerOtaEndpoints() {
                 _otaStorageUnmounted = true;
             }
 
-            request->onDisconnect([this]() {
-                if (isOtaUpdating && !shouldRestart) {
-                    Logger.warning(MAINLOG, "OTA client disconnected mid-upload, aborting update...");
-                    if (Update.isRunning()) {
-                        Update.abort();
-                    }
-                    restoreOtaState();
-                    _pendingOtaMd5 = "";
-                }
-            });
-
             Logger.info(MAINLOG, "Starting OTA firmware update: %s", filename.c_str());
             if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
                 _otaUploadError = String("OTA begin failed: ") + Update.errorString();
@@ -1117,6 +1259,11 @@ void Api::registerOtaEndpoints() {
             if (_pendingOtaMd5.length() > 0) {
                 Update.setMD5(_pendingOtaMd5.c_str());
             }
+        }
+
+        bool* authPtr = static_cast<bool*>(request->_tempObject);
+        if (!authPtr || !(*authPtr)) {
+            return;
         }
 
         if (_otaUploadError.length() > 0) {
