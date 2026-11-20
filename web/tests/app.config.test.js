@@ -1115,5 +1115,53 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       globalThis.WebSocket = origWS;
       window.location = origLocation;
     });
+
+    it('computes RFC 4231 HMAC-SHA256 using pure-JS fallback when crypto.subtle is unavailable', async () => {
+      const origCrypto = window.crypto;
+      Object.defineProperty(window, 'crypto', { value: undefined, configurable: true });
+      try {
+        const sig = await window.hmacSha256Hex('Jefe', 'what do ya want for nothing?');
+        expect(sig).toBe('5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
+      } finally {
+        Object.defineProperty(window, 'crypto', { value: origCrypto, configurable: true });
+      }
+    });
+
+    it('validates backup password prompt, encrypted restore header, and OTA token prompt negative paths', async () => {
+      // 1. Backup prompt cancelled (null) or too short (< 4 chars) -> no AJAX call
+      $.ajax.mockClear();
+      window.prompt = vi.fn().mockReturnValueOnce(null);
+      $('#backupButton').trigger('click');
+      expect($.ajax).not.toHaveBeenCalled();
+
+      window.prompt = vi.fn().mockReturnValueOnce('abc');
+      $('#backupButton').trigger('click');
+      expect($.ajax).not.toHaveBeenCalled();
+      expect($('#errorToast .toast-body').text()).toContain('at least 4 characters');
+
+      // 2. Encrypted restore prompts for password and sends X-Backup-Password header
+      window.prompt = vi.fn().mockReturnValueOnce('my_backup_pw');
+      const encFile = new File(['{"encrypted":true,"alg":"AES-256-GCM"}'], 'enc.json', { type: 'application/json' });
+      $('#restoreFile').trigger($.Event('change', { target: { files: [encFile] } }));
+      await vi.waitFor(() => {
+        const call = $.ajax.mock.calls.find(c => c[0].url === '/api/config/restore');
+        expect(call).toBeDefined();
+        expect(call[0].headers['X-Backup-Password']).toBe('my_backup_pw');
+      });
+
+      // 3. Cancelled or short OTA token aborts web & firmware uploads before /ota/challenge
+      $.ajax.mockClear();
+      $('#otaToken').val('******');
+      window.prompt = vi.fn().mockReturnValue('short');
+      const zipFile = new File(['PK'], 'web.zip', { type: 'application/zip' });
+      $('#webArchiveFile').trigger($.Event('change', { target: { files: [zipFile] } }));
+      expect($.ajax).not.toHaveBeenCalled();
+      expect($('#errorToast .toast-body').text()).toContain('min. 8 chars');
+
+      const binFile = new File(['BIN'], 'fw.bin', { type: 'application/octet-stream' });
+      $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [binFile] } }));
+      expect($.ajax).not.toHaveBeenCalled();
+      expect($('#errorToast .toast-body').text()).toContain('min. 8 chars');
+    });
   });
 });

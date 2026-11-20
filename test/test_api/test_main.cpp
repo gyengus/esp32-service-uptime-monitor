@@ -889,6 +889,118 @@ void test_api_config_mode_max_lifetime(void) {
     TEST_ASSERT_EQUAL_UINT32(0, getConfigModeRemainingSeconds());
 }
 
+// Verify backup password length boundaries (3 vs 4) and invalid encrypted restore payloads
+void test_api_backup_password_boundaries(void) {
+    storage.writeFile(CONFIG_FILE_PATH, "{\"hostname\":\"bounds\"}");
+    storage.writeFile(ENTITIES_FILE_PATH, "[]");
+
+    // 3-char password must be rejected (400)
+    AsyncWebServerRequest reqShort;
+    reqShort.setHeader("X-Backup-Password", "abc");
+    TEST_ASSERT_TRUE(testServer->dispatch("/api/config/backup", HTTP_GET, &reqShort));
+    TEST_ASSERT_EQUAL_INT(400, reqShort.lastCode);
+
+    // 4-char password boundary succeeds (200)
+    AsyncWebServerRequest reqMin;
+    reqMin.setHeader("X-Backup-Password", "abcd");
+    TEST_ASSERT_TRUE(testServer->dispatch("/api/config/backup", HTTP_GET, &reqMin));
+    TEST_ASSERT_EQUAL_INT(200, reqMin.lastCode);
+
+    // Encrypted restore without X-Backup-Password header fails (400)
+    AsyncWebServerRequest reqNoHeader;
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/config/restore", HTTP_POST, &reqNoHeader, "backup.json", reqMin.lastBody));
+    TEST_ASSERT_EQUAL_INT(400, reqNoHeader.lastCode);
+
+    // Encrypted payload whose decrypted JSON lacks 'config'/'entities' fails (400)
+    String badInnerEnc;
+    SecurityCrypto::encryptBackupJson("{\"only\":\"other\"}", "abcd", badInnerEnc);
+    AsyncWebServerRequest reqBadInner;
+    reqBadInner.setHeader("X-Backup-Password", "abcd");
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/config/restore", HTTP_POST, &reqBadInner, "backup.json", badInnerEnc));
+    TEST_ASSERT_EQUAL_INT(400, reqBadInner.lastCode);
+}
+
+// Verify /ota/challenge AP/origin restrictions, 30s TTL expiry, and 4-slot nonce ring buffer
+void test_api_ota_challenge_expiry_and_ring_buffer(void) {
+    config_t cfg = config.getConfig();
+    cfg.otaToken = "12345678";
+    config.saveConfig(cfg);
+
+    // 1. Forbidden in AP mode and untrusted origin
+    isAPMode = true;
+    AsyncWebServerRequest apChallenge;
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/challenge", HTTP_GET, &apChallenge));
+    TEST_ASSERT_EQUAL_INT(403, apChallenge.lastCode);
+    isAPMode = false;
+
+    AsyncWebServerRequest badOriginChallenge;
+    badOriginChallenge.setHeader("Host", "localhost");
+    badOriginChallenge.setHeader("Origin", "http://evil.example");
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/challenge", HTTP_GET, &badOriginChallenge));
+    TEST_ASSERT_EQUAL_INT(403, badOriginChallenge.lastCode);
+
+    // 2. Nonce expires after 30s TTL
+    String expiredNonce = fetchOtaNonce();
+    currentTestTime += 31000;
+    When(Method(ArduinoFake(), millis)).AlwaysReturn(currentTestTime);
+    AsyncWebServerRequest expiredReq;
+    expiredReq.setHeader("X-OTA-Nonce", expiredNonce);
+    expiredReq.setHeader("X-OTA-Signature", SecurityCrypto::hmacSha256Hex("12345678", expiredNonce + ":"));
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &expiredReq));
+    TEST_ASSERT_EQUAL_INT(403, expiredReq.lastCode);
+
+    // 3. Ring buffer holds 4 active nonces; 5th evicts the 1st
+    String n1 = fetchOtaNonce();
+    String n2 = fetchOtaNonce();
+    String n3 = fetchOtaNonce();
+    String n4 = fetchOtaNonce();
+    String n5 = fetchOtaNonce();
+    (void)n2; (void)n3; (void)n4;
+
+    AsyncWebServerRequest evictedReq;
+    evictedReq.setHeader("X-OTA-Nonce", n1);
+    evictedReq.setHeader("X-OTA-Signature", SecurityCrypto::hmacSha256Hex("12345678", n1 + ":"));
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &evictedReq));
+    TEST_ASSERT_EQUAL_INT(403, evictedReq.lastCode);
+
+    AsyncWebServerRequest newestReq;
+    newestReq.setHeader("X-OTA-Nonce", n5);
+    newestReq.setHeader("X-OTA-Signature", SecurityCrypto::hmacSha256Hex("12345678", n5 + ":"));
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &newestReq));
+    TEST_ASSERT_EQUAL_INT(200, newestReq.lastCode);
+}
+
+// Verify otaToken length boundary (7 vs 8), context binding, and uppercase signature hex
+void test_api_ota_auth_boundaries_and_context(void) {
+    // 7-char token (< 8) must be rejected even with valid HMAC
+    config_t cfg = config.getConfig();
+    cfg.otaToken = "1234567";
+    config.saveConfig(cfg);
+
+    AsyncWebServerRequest shortTokenReq;
+    applyOtaHmacHeaders(shortTokenReq, "1234567", "");
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &shortTokenReq));
+    TEST_ASSERT_EQUAL_INT(403, shortTokenReq.lastCode);
+
+    // 8-char token (== 8) succeeds, including uppercase hex signature
+    cfg.otaToken = "12345678";
+    config.saveConfig(cfg);
+    String nonce = fetchOtaNonce();
+    String upperSig = SecurityCrypto::hmacSha256Hex("12345678", nonce + ":");
+    upperSig.toUpperCase();
+    AsyncWebServerRequest upperReq;
+    upperReq.setHeader("X-OTA-Nonce", nonce);
+    upperReq.setHeader("X-OTA-Signature", upperSig);
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &upperReq));
+    TEST_ASSERT_EQUAL_INT(200, upperReq.lastCode);
+
+    // Context mismatch: signature for "" must fail on /api/web/upload-archive (expects "web")
+    AsyncWebServerRequest wrongCtxReq;
+    applyOtaHmacHeaders(wrongCtxReq, "12345678", "");
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/web/upload-archive", HTTP_POST, &wrongCtxReq, "web.zip", "ZIP"));
+    TEST_ASSERT_EQUAL_INT(403, wrongCtxReq.lastCode);
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_api_health);
@@ -926,5 +1038,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_api_content_type_enforcement);
     RUN_TEST(test_api_ota_token_rate_limiting_and_ap_mode);
     RUN_TEST(test_api_config_mode_max_lifetime);
+    RUN_TEST(test_api_backup_password_boundaries);
+    RUN_TEST(test_api_ota_challenge_expiry_and_ring_buffer);
+    RUN_TEST(test_api_ota_auth_boundaries_and_context);
     return UNITY_END();
 }

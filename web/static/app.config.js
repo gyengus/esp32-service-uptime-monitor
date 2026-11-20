@@ -811,4 +811,5 @@ if (typeof window !== 'undefined') {
     window.get_remainingSeconds = () => remainingSeconds;
     window.set_remainingSeconds = (v) => { remainingSeconds = v; };
     window.initConfigWebSocket = initConfigWebSocket;
+    window.hmacSha256Hex = hmacSha256Hex;
 }
