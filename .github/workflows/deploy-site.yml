@@ -15,8 +15,12 @@ on:
       - 'templates/**'
       - 'scripts/render_docs.py'
       - 'scripts/preview_site.py'
+      - 'scripts/openapi_generator.py'
       - 'scripts/combine_coverage.py'
       - 'scripts/changelog.py'
+      - 'include/Api.h'
+      - 'src/Api.cpp'
+      - 'lib/FileManager/src/FileManager.cpp'
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -48,7 +52,7 @@ jobs:
       - name: Install documentation tools
         run: |
           python -m pip install --upgrade pip
-          pip install markdown beautifulsoup4
+          pip install markdown beautifulsoup4 pyyaml
 
       - name: Fetch latest release firmware binaries
         env:

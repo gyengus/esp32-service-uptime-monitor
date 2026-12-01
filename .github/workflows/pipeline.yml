@@ -241,7 +241,7 @@ jobs:
       - name: Install documentation tools
         run: |
           python -m pip install --upgrade pip
-          pip install markdown beautifulsoup4
+          pip install markdown beautifulsoup4 pyyaml
 
       - name: Assemble static documentation site
         run: python3 scripts/preview_site.py --build-only

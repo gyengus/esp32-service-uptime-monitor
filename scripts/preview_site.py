@@ -79,6 +79,15 @@ def assemble_site(project_dir: Path, out_dir: Path) -> Path:
     firmware_dir = out_dir / "firmware"
     firmware_dir.mkdir(parents=True, exist_ok=True)
 
+    # 0. Ensure docs/api/openapi.yaml is freshly generated from C++ @openapi blocks
+    import openapi_generator
+    openapi_generator.ensure_openapi_spec(project_dir)
+    openapi_spec_path = project_dir / "docs" / "api" / "openapi.yaml"
+    if not openapi_spec_path.is_file():
+        raise RuntimeError(
+            "docs/api/openapi.yaml was not generated. Ensure PyYAML is installed (pip install pyyaml)."
+        )
+
     # 1. Copy docs/ contents
     docs_dir = project_dir / "docs"
     if docs_dir.exists():
