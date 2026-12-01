@@ -2,6 +2,8 @@
 #define _MOCK_FS_H_
 
 #include <Arduino.h>
+#include <map>
+#include <set>
 #include <string>
 
 #define FILE_READ "r"
@@ -19,6 +21,9 @@ public:
 
     operator bool() const { return _open; }
     size_t size() const { return (_open && _storage) ? _storage->size() : 0; }
+    const char* name() const { return _path.c_str(); }
+    bool isDirectory() const { return _isDir; }
+    File openNextFile() { return File(); }
     void close() { _open = false; }
 
     int available() override {
@@ -57,6 +62,7 @@ private:
     String _mode;
     std::string* _storage = nullptr;
     bool _open = false;
+    bool _isDir = false;
     size_t _pos = 0;
 };
 
@@ -64,6 +70,32 @@ namespace fs {
 class FS {
 public:
     virtual ~FS() = default;
+    mutable std::map<String, std::string> mockFiles;
+    mutable std::set<String> mockDirs;
+
+    bool exists(const String& path) const {
+        return mockFiles.find(path) != mockFiles.end() || mockDirs.find(path) != mockDirs.end();
+    }
+    bool mkdir(const String& path) {
+        mockDirs.insert(path);
+        return true;
+    }
+    bool remove(const String& path) {
+        return mockFiles.erase(path) > 0;
+    }
+    bool rmdir(const String& path) {
+        return mockDirs.erase(path) > 0;
+    }
+    File open(const String& path, const char* mode = FILE_READ) {
+        if (String(mode) == FILE_WRITE) {
+            return File(path, mode, &mockFiles[path]);
+        }
+        auto it = mockFiles.find(path);
+        if (it != mockFiles.end()) {
+            return File(path, mode, &it->second);
+        }
+        return File();
+    }
 };
 }
 

@@ -66,10 +66,12 @@ test:firmware:
     - |
       if [ ! -f .venv/bin/pio ]; then
         python3 -m venv .venv
-        .venv/bin/pip install -U platformio
+        .venv/bin/pip install -U platformio pyyaml
       fi
       . .venv/bin/activate
+      python3 -c "import yaml" 2>/dev/null || pip install pyyaml
   script:
+    - python3 scripts/openapi_generator.py --strict
     - pio test -e native
     - python3 scripts/coverage.py | tee coverage.txt
   coverage: '/OVERALL TOTAL\s+\d+\s+\d+\s+([\d\.]+)%/'
@@ -105,9 +107,10 @@ build:
     - |
       if [ ! -f .venv/bin/pio ]; then
         python3 -m venv .venv
-        .venv/bin/pip install -U platformio
+        .venv/bin/pip install -U platformio pyyaml
       fi
       . .venv/bin/activate
+      python3 -c "import yaml" 2>/dev/null || pip install pyyaml
   script:
     - |
       if [ -n "$CI_COMMIT_TAG" ]; then
@@ -142,7 +145,7 @@ build:site:
     paths:
       - .cache/pip/
   before_script:
-    - pip install markdown beautifulsoup4
+    - pip install markdown beautifulsoup4 pyyaml
   script:
     - python3 scripts/preview_site.py --build-only
   artifacts:
@@ -150,17 +153,19 @@ build:site:
       - _site/
     expire_in: 1 week
 
-# Explicit overrides for security jobs to ensure they run in correct stages and MRs
+# Explicit overrides for security jobs to ensure they run in correct stages, MRs, and tags
 semgrep-sast:
   stage: security-scans
   variables:
     SECURE_LOG_LEVEL: "debug"
   rules:
+    - if: $CI_COMMIT_TAG
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
 
 secret_detection:
   stage: security-scans
   rules:
+    - if: $CI_COMMIT_TAG
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH

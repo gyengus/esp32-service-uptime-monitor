@@ -197,6 +197,27 @@ public:
         lastBody = content;
     }
 
+    void send(fs::FS &fs, const String &path, const String &contentType) {
+        if (fs.exists(path)) {
+            lastCode = 200;
+            lastContentType = contentType;
+            lastBody = String(fs.mockFiles[path].c_str());
+        } else {
+            lastCode = 404;
+        }
+    }
+
+    AsyncWebServerResponse* beginResponse(fs::FS &fs, const String &path, const String &contentType) {
+        AsyncResponseStream* res = new AsyncResponseStream(contentType.c_str());
+        if (fs.exists(path)) {
+            res->setCode(200);
+            res->print(String(fs.mockFiles[path].c_str()));
+        } else {
+            res->setCode(404);
+        }
+        return res;
+    }
+
     void send(AsyncWebServerResponse *response) {
         if (response) {
             lastCode = response->getCode();

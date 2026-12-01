@@ -13,6 +13,7 @@
 #include "WiFi.h"
 #include "ESPAsyncWebServer.h"
 #include "Update.h"
+#include "SecurityCrypto.h"
 
 using namespace fakeit;
 
@@ -180,12 +181,34 @@ void test_api_config_post_forbidden(void) {
     TEST_ASSERT_EQUAL_INT(403, req.lastCode);
 }
 
+static String fetchOtaNonce(void) {
+    AsyncWebServerRequest challengeReq;
+    testServer->dispatch("/ota/challenge", HTTP_GET, &challengeReq);
+    JsonDocument doc;
+    deserializeJson(doc, challengeReq.lastBody);
+    return doc["nonce"] | "";
+}
+
+static void applyOtaHmacHeaders(AsyncWebServerRequest& req, const String& token, const String& context = "") {
+    String nonce = fetchOtaNonce();
+    String sig = SecurityCrypto::hmacSha256Hex(token, nonce + ":" + context);
+    req.setHeader("X-OTA-Nonce", nonce);
+    req.setHeader("X-OTA-Signature", sig);
+}
+
 void test_api_config_backup(void) {
     // Setup files in storage
-    storage.writeFile(CONFIG_FILE_PATH, "{\"hostname\":\"backup_test\"}");
+    storage.writeFile(CONFIG_FILE_PATH, "{\"hostname\":\"backup_test\",\"wifiPassword\":\"secret_wifi\"}");
     storage.writeFile(ENTITIES_FILE_PATH, "[{\"name\":\"E1\"}]");
 
+    // 1. Missing backup password -> 400
+    AsyncWebServerRequest reqNoPw;
+    TEST_ASSERT_TRUE(testServer->dispatch("/api/config/backup", HTTP_GET, &reqNoPw));
+    TEST_ASSERT_EQUAL_INT(400, reqNoPw.lastCode);
+
+    // 2. With valid backup password -> 200 encrypted JSON
     AsyncWebServerRequest req;
+    req.setHeader("X-Backup-Password", "backup_pass_123");
     bool handled = testServer->dispatch("/api/config/backup", HTTP_GET, &req);
     TEST_ASSERT_TRUE(handled);
     TEST_ASSERT_EQUAL_INT(200, req.lastCode);
@@ -193,10 +216,20 @@ void test_api_config_backup(void) {
 
     JsonDocument doc;
     deserializeJson(doc, req.lastBody);
-    TEST_ASSERT_TRUE(doc.containsKey("config"));
-    TEST_ASSERT_TRUE(doc.containsKey("entities"));
-    TEST_ASSERT_EQUAL_STRING("backup_test", doc["config"]["hostname"].as<const char*>());
-    TEST_ASSERT_EQUAL_STRING("E1", doc["entities"][0]["name"].as<const char*>());
+    TEST_ASSERT_TRUE(doc["encrypted"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("AES-256-GCM", doc["alg"].as<const char*>());
+
+    // 3. Encrypted restore with wrong password fails -> 400
+    AsyncWebServerRequest reqWrongPw;
+    reqWrongPw.setHeader("X-Backup-Password", "wrong_pass");
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/config/restore", HTTP_POST, &reqWrongPw, "backup.json", req.lastBody));
+    TEST_ASSERT_EQUAL_INT(400, reqWrongPw.lastCode);
+
+    // 4. Encrypted restore with correct password succeeds -> 200
+    AsyncWebServerRequest reqRightPw;
+    reqRightPw.setHeader("X-Backup-Password", "backup_pass_123");
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/config/restore", HTTP_POST, &reqRightPw, "backup.json", req.lastBody));
+    TEST_ASSERT_EQUAL_INT(200, reqRightPw.lastCode);
 }
 
 void test_api_config_restore(void) {
@@ -371,21 +404,28 @@ void test_api_web_upload_archive_forbidden(void) {
 }
 
 void test_api_web_upload_archive_success(void) {
-    isConfigFunctionsEnabled = true;
+    isConfigFunctionsEnabled = false;
     isAPMode = false;
     MonitoringTaskHandle = (TaskHandle_t)0x1234;
 
+    config_t cfg = config.getConfig();
+    cfg.otaToken = "web_upload_secret_token";
+    config.saveConfig(cfg);
+
     AsyncWebServerRequest req;
+    applyOtaHmacHeaders(req, "web_upload_secret_token", "web");
     bool handled = testServer->dispatchUpload("/api/web/upload-archive", HTTP_POST, &req, "web.zip", "ZIPDATA");
     TEST_ASSERT_TRUE(handled);
     TEST_ASSERT_EQUAL_INT(200, req.lastCode);
+    // Uploading web.zip must NOT auto-enable config mode
+    TEST_ASSERT_FALSE(isConfigFunctionsEnabled);
 
-    // Also test that active configuration mode takes precedence even if X-PlatformIO-Upload has mismatched token
-    AsyncWebServerRequest reqWithMismatchedToken;
-    reqWithMismatchedToken.setHeader("X-PlatformIO-Upload", "completely_wrong_token");
-    handled = testServer->dispatchUpload("/api/web/upload-archive", HTTP_POST, &reqWithMismatchedToken, "web.zip", "ZIPDATA");
+    // Active configuration mode WITHOUT valid HMAC token must still be rejected
+    isConfigFunctionsEnabled = true;
+    AsyncWebServerRequest reqNoToken;
+    handled = testServer->dispatchUpload("/api/web/upload-archive", HTTP_POST, &reqNoToken, "web.zip", "ZIPDATA");
     TEST_ASSERT_TRUE(handled);
-    TEST_ASSERT_EQUAL_INT(200, reqWithMismatchedToken.lastCode);
+    TEST_ASSERT_EQUAL_INT(403, reqNoToken.lastCode);
 
     MonitoringTaskHandle = nullptr;
 }
@@ -431,41 +471,46 @@ void test_api_ota_start_forbidden_and_authorized(void) {
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &forbiddenReq));
     TEST_ASSERT_EQUAL_INT(403, forbiddenReq.lastCode);
 
-    // Request with arbitrary header without configured token is forbidden
-    AsyncWebServerRequest forbiddenPioReq;
-    forbiddenPioReq.setHeader("X-PlatformIO-Upload", "1");
-    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &forbiddenPioReq));
-    TEST_ASSERT_EQUAL_INT(403, forbiddenPioReq.lastCode);
+    // Even with config mode enabled, missing OTA token is forbidden
+    isConfigFunctionsEnabled = true;
+    AsyncWebServerRequest forbiddenCfgReq;
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &forbiddenCfgReq));
+    TEST_ASSERT_EQUAL_INT(403, forbiddenCfgReq.lastCode);
+    isConfigFunctionsEnabled = false;
 
     // Configure OTA token
     config_t cfg = config.getConfig();
     cfg.otaToken = "test_ota_secret_token";
     config.saveConfig(cfg);
 
-    // Request with wrong token is forbidden
+    // Request with wrong HMAC signature is forbidden
     AsyncWebServerRequest wrongTokenReq;
-    wrongTokenReq.setHeader("X-PlatformIO-Upload", "wrong_token");
+    applyOtaHmacHeaders(wrongTokenReq, "wrong_token_value", "d41d8cd98f00b204e9800998ecf8427e");
     wrongTokenReq.setParam("mode", "fr");
     wrongTokenReq.setParam("hash", "D41D8CD98F00B204E9800998ECF8427E");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &wrongTokenReq));
     TEST_ASSERT_EQUAL_INT(403, wrongTokenReq.lastCode);
 
-    // Request with valid token is authorized
+    // Request with valid HMAC signature is authorized
     AsyncWebServerRequest pioReq;
-    pioReq.setHeader("X-PlatformIO-Upload", "test_ota_secret_token");
+    applyOtaHmacHeaders(pioReq, "test_ota_secret_token", "d41d8cd98f00b204e9800998ecf8427e");
     pioReq.setParam("mode", "fr");
     pioReq.setParam("hash", "D41D8CD98F00B204E9800998ECF8427E");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &pioReq));
     TEST_ASSERT_EQUAL_INT(200, pioReq.lastCode);
 
+    // Replaying the same nonce/signature must fail (403)
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &pioReq));
+    TEST_ASSERT_EQUAL_INT(403, pioReq.lastCode);
+
     AsyncWebServerRequest badModeReq;
-    badModeReq.setHeader("X-PlatformIO-Upload", "test_ota_secret_token");
+    applyOtaHmacHeaders(badModeReq, "test_ota_secret_token", "");
     badModeReq.setParam("mode", "invalid");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &badModeReq));
     TEST_ASSERT_EQUAL_INT(400, badModeReq.lastCode);
 
     AsyncWebServerRequest badHashReq;
-    badHashReq.setHeader("X-PlatformIO-Upload", "test_ota_secret_token");
+    applyOtaHmacHeaders(badHashReq, "test_ota_secret_token", "not-an-md5");
     badHashReq.setParam("hash", "not-an-md5");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &badHashReq));
     TEST_ASSERT_EQUAL_INT(400, badHashReq.lastCode);
@@ -486,13 +531,19 @@ void test_api_ota_upload_success_with_md5(void) {
     isAPMode = false;
     MonitoringTaskHandle = (TaskHandle_t)0x5678;
 
+    config_t cfg = config.getConfig();
+    cfg.otaToken = "test_ota_secret_token";
+    config.saveConfig(cfg);
+
     AsyncWebServerRequest startReq;
+    applyOtaHmacHeaders(startReq, "test_ota_secret_token", "0123456789abcdef0123456789abcdef");
     startReq.setParam("mode", "fr");
     startReq.setParam("hash", "0123456789ABCDEF0123456789ABCDEF");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &startReq));
     TEST_ASSERT_EQUAL_INT(200, startReq.lastCode);
 
     AsyncWebServerRequest uploadReq;
+    applyOtaHmacHeaders(uploadReq, "test_ota_secret_token", "0123456789abcdef0123456789abcdef");
     uploadReq.setParam("MD5", "0123456789ABCDEF0123456789ABCDEF");
     const String firmwarePayload = "ESP32_FIRMWARE_BINARY_DATA";
     TEST_ASSERT_TRUE(testServer->dispatchUpload("/ota/upload", HTTP_POST, &uploadReq, "firmware.bin", firmwarePayload));
@@ -508,10 +559,15 @@ void test_api_ota_upload_success_with_md5(void) {
 void test_api_ota_upload_failure_restores_state(void) {
     isConfigFunctionsEnabled = true;
     isAPMode = false;
+    config_t cfg = config.getConfig();
+    cfg.otaToken = "test_ota_secret_token";
+    config.saveConfig(cfg);
+
     Update.nextBeginResult = false;
     Update.nextErrorString = "Partition Could Not be Found";
 
     AsyncWebServerRequest uploadReq;
+    applyOtaHmacHeaders(uploadReq, "test_ota_secret_token", "");
     TEST_ASSERT_TRUE(testServer->dispatchUpload("/ota/upload", HTTP_POST, &uploadReq, "firmware.bin", "BINDATA"));
     TEST_ASSERT_EQUAL_INT(500, uploadReq.lastCode);
     TEST_ASSERT_FALSE(shouldRestart);
@@ -521,6 +577,7 @@ void test_api_ota_upload_failure_restores_state(void) {
     // Empty firmware binary
     Update.nextBeginResult = true;
     AsyncWebServerRequest emptyReq;
+    applyOtaHmacHeaders(emptyReq, "test_ota_secret_token", "");
     TEST_ASSERT_TRUE(testServer->dispatchUpload("/ota/upload", HTTP_POST, &emptyReq, "firmware.bin", ""));
     TEST_ASSERT_EQUAL_INT(500, emptyReq.lastCode);
     TEST_ASSERT_TRUE(emptyReq.lastBody.indexOf("Empty firmware binary") >= 0);
@@ -595,10 +652,9 @@ void test_api_ota_token_rate_limiting_and_ap_mode(void) {
     cfg.otaToken = "super_secret_ota_token";
     config.saveConfig(cfg);
 
-    // 1. AP mode disables OTA uploads completely
+    // 1. AP mode disables OTA challenges and uploads completely
     isAPMode = true;
     AsyncWebServerRequest apReq;
-    apReq.setHeader("X-PlatformIO-Upload", "super_secret_ota_token");
     apReq.setParam("mode", "fr");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &apReq));
     TEST_ASSERT_EQUAL_INT(403, apReq.lastCode);
@@ -608,7 +664,7 @@ void test_api_ota_token_rate_limiting_and_ap_mode(void) {
     // 2. 5 consecutive failed token attempts triggers 60s lockout
     for (int i = 0; i < 5; i++) {
         AsyncWebServerRequest wrongReq;
-        wrongReq.setHeader("X-PlatformIO-Upload", "invalid_token");
+        applyOtaHmacHeaders(wrongReq, "invalid_token", "");
         wrongReq.setParam("mode", "fr");
         TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &wrongReq));
         TEST_ASSERT_EQUAL_INT(403, wrongReq.lastCode);
@@ -616,7 +672,7 @@ void test_api_ota_token_rate_limiting_and_ap_mode(void) {
 
     // 6th attempt with valid token should still be blocked due to lockout
     AsyncWebServerRequest lockedReq;
-    lockedReq.setHeader("X-PlatformIO-Upload", "super_secret_ota_token");
+    applyOtaHmacHeaders(lockedReq, "super_secret_ota_token", "");
     lockedReq.setParam("mode", "fr");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &lockedReq));
     TEST_ASSERT_EQUAL_INT(403, lockedReq.lastCode);
@@ -625,7 +681,7 @@ void test_api_ota_token_rate_limiting_and_ap_mode(void) {
     currentTestTime += 70000;
     When(Method(ArduinoFake(), millis)).AlwaysReturn(currentTestTime);
     AsyncWebServerRequest unlockedReq;
-    unlockedReq.setHeader("X-PlatformIO-Upload", "super_secret_ota_token");
+    applyOtaHmacHeaders(unlockedReq, "super_secret_ota_token", "");
     unlockedReq.setParam("mode", "fr");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &unlockedReq));
     TEST_ASSERT_EQUAL_INT(200, unlockedReq.lastCode);
@@ -797,7 +853,7 @@ void test_api_ota_start_already_in_progress(void) {
 
     // 1. Invalid MD5 hash parameter
     AsyncWebServerRequest reqBadMd5;
-    reqBadMd5.setHeader("X-PlatformIO-Upload", "super_secret_ota_token");
+    applyOtaHmacHeaders(reqBadMd5, "super_secret_ota_token", "invalid_md5_hash_with_non_hex_chars!!");
     reqBadMd5.setParam("mode", "fr");
     reqBadMd5.setParam("hash", "invalid_md5_hash_with_non_hex_chars!!");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &reqBadMd5));
@@ -806,12 +862,149 @@ void test_api_ota_start_already_in_progress(void) {
     // 2. OTA update already in progress -> 409
     isOtaUpdating = true;
     AsyncWebServerRequest req;
-    req.setHeader("X-PlatformIO-Upload", "super_secret_ota_token");
+    applyOtaHmacHeaders(req, "super_secret_ota_token", "");
     req.setParam("mode", "fr");
     TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &req));
     TEST_ASSERT_EQUAL_INT(409, req.lastCode);
 
     isOtaUpdating = false;
+}
+
+void test_api_config_mode_max_lifetime(void) {
+    isConfigFunctionsEnabled = true;
+    isAPMode = false;
+    startConfigModeSession();
+
+    // Advance 25 minutes, resetting inactivity every 5 minutes
+    for (int i = 0; i < 5; i++) {
+        currentTestTime += 5 * 60 * 1000UL;
+        When(Method(ArduinoFake(), millis)).AlwaysReturn(currentTestTime);
+        resetConfigModeActivity();
+    }
+    TEST_ASSERT_EQUAL_UINT32(5 * 60, getConfigModeRemainingSeconds());
+
+    // Advance past 30-minute max lifetime even after recent activity reset
+    currentTestTime += 6 * 60 * 1000UL;
+    When(Method(ArduinoFake(), millis)).AlwaysReturn(currentTestTime);
+    TEST_ASSERT_EQUAL_UINT32(0, getConfigModeRemainingSeconds());
+}
+
+// Verify backup password length boundaries (3 vs 4) and invalid encrypted restore payloads
+void test_api_backup_password_boundaries(void) {
+    storage.writeFile(CONFIG_FILE_PATH, "{\"hostname\":\"bounds\"}");
+    storage.writeFile(ENTITIES_FILE_PATH, "[]");
+
+    // 3-char password must be rejected (400)
+    AsyncWebServerRequest reqShort;
+    reqShort.setHeader("X-Backup-Password", "abc");
+    TEST_ASSERT_TRUE(testServer->dispatch("/api/config/backup", HTTP_GET, &reqShort));
+    TEST_ASSERT_EQUAL_INT(400, reqShort.lastCode);
+
+    // 4-char password boundary succeeds (200)
+    AsyncWebServerRequest reqMin;
+    reqMin.setHeader("X-Backup-Password", "abcd");
+    TEST_ASSERT_TRUE(testServer->dispatch("/api/config/backup", HTTP_GET, &reqMin));
+    TEST_ASSERT_EQUAL_INT(200, reqMin.lastCode);
+
+    // Encrypted restore without X-Backup-Password header fails (400)
+    AsyncWebServerRequest reqNoHeader;
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/config/restore", HTTP_POST, &reqNoHeader, "backup.json", reqMin.lastBody));
+    TEST_ASSERT_EQUAL_INT(400, reqNoHeader.lastCode);
+
+    // Encrypted payload whose decrypted JSON lacks 'config'/'entities' fails (400)
+    String badInnerEnc;
+    SecurityCrypto::encryptBackupJson("{\"only\":\"other\"}", "abcd", badInnerEnc);
+    AsyncWebServerRequest reqBadInner;
+    reqBadInner.setHeader("X-Backup-Password", "abcd");
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/config/restore", HTTP_POST, &reqBadInner, "backup.json", badInnerEnc));
+    TEST_ASSERT_EQUAL_INT(400, reqBadInner.lastCode);
+
+    // Oversized restore payload (>32 KB on non-PSRAM targets) returns 413 Payload Too Large
+    String oversized(std::string(32769, 'a').c_str());
+    AsyncWebServerRequest reqTooLarge;
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/config/restore", HTTP_POST, &reqTooLarge, "backup.json", oversized));
+    TEST_ASSERT_EQUAL_INT(413, reqTooLarge.lastCode);
+}
+
+// Verify /ota/challenge AP/origin restrictions, 30s TTL expiry, and 4-slot nonce ring buffer
+void test_api_ota_challenge_expiry_and_ring_buffer(void) {
+    config_t cfg = config.getConfig();
+    cfg.otaToken = "12345678";
+    config.saveConfig(cfg);
+
+    // 1. Forbidden in AP mode and untrusted origin
+    isAPMode = true;
+    AsyncWebServerRequest apChallenge;
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/challenge", HTTP_GET, &apChallenge));
+    TEST_ASSERT_EQUAL_INT(403, apChallenge.lastCode);
+    isAPMode = false;
+
+    AsyncWebServerRequest badOriginChallenge;
+    badOriginChallenge.setHeader("Host", "localhost");
+    badOriginChallenge.setHeader("Origin", "http://evil.example");
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/challenge", HTTP_GET, &badOriginChallenge));
+    TEST_ASSERT_EQUAL_INT(403, badOriginChallenge.lastCode);
+
+    // 2. Nonce expires after 30s TTL
+    String expiredNonce = fetchOtaNonce();
+    currentTestTime += 31000;
+    When(Method(ArduinoFake(), millis)).AlwaysReturn(currentTestTime);
+    AsyncWebServerRequest expiredReq;
+    expiredReq.setHeader("X-OTA-Nonce", expiredNonce);
+    expiredReq.setHeader("X-OTA-Signature", SecurityCrypto::hmacSha256Hex("12345678", expiredNonce + ":"));
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &expiredReq));
+    TEST_ASSERT_EQUAL_INT(403, expiredReq.lastCode);
+
+    // 3. Ring buffer holds 4 active nonces; 5th evicts the 1st
+    String n1 = fetchOtaNonce();
+    String n2 = fetchOtaNonce();
+    String n3 = fetchOtaNonce();
+    String n4 = fetchOtaNonce();
+    String n5 = fetchOtaNonce();
+    (void)n2; (void)n3; (void)n4;
+
+    AsyncWebServerRequest evictedReq;
+    evictedReq.setHeader("X-OTA-Nonce", n1);
+    evictedReq.setHeader("X-OTA-Signature", SecurityCrypto::hmacSha256Hex("12345678", n1 + ":"));
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &evictedReq));
+    TEST_ASSERT_EQUAL_INT(403, evictedReq.lastCode);
+
+    AsyncWebServerRequest newestReq;
+    newestReq.setHeader("X-OTA-Nonce", n5);
+    newestReq.setHeader("X-OTA-Signature", SecurityCrypto::hmacSha256Hex("12345678", n5 + ":"));
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &newestReq));
+    TEST_ASSERT_EQUAL_INT(200, newestReq.lastCode);
+}
+
+// Verify otaToken length boundary (7 vs 8), context binding, and uppercase signature hex
+void test_api_ota_auth_boundaries_and_context(void) {
+    // 7-char token (< 8) must be rejected even with valid HMAC
+    config_t cfg = config.getConfig();
+    cfg.otaToken = "1234567";
+    config.saveConfig(cfg);
+
+    AsyncWebServerRequest shortTokenReq;
+    applyOtaHmacHeaders(shortTokenReq, "1234567", "");
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &shortTokenReq));
+    TEST_ASSERT_EQUAL_INT(403, shortTokenReq.lastCode);
+
+    // 8-char token (== 8) succeeds, including uppercase hex signature
+    cfg.otaToken = "12345678";
+    config.saveConfig(cfg);
+    String nonce = fetchOtaNonce();
+    String upperSig = SecurityCrypto::hmacSha256Hex("12345678", nonce + ":");
+    upperSig.toUpperCase();
+    AsyncWebServerRequest upperReq;
+    upperReq.setHeader("X-OTA-Nonce", nonce);
+    upperReq.setHeader("X-OTA-Signature", upperSig);
+    TEST_ASSERT_TRUE(testServer->dispatch("/ota/start", HTTP_GET, &upperReq));
+    TEST_ASSERT_EQUAL_INT(200, upperReq.lastCode);
+
+    // Context mismatch: signature for "" must fail on /api/web/upload-archive (expects "web")
+    AsyncWebServerRequest wrongCtxReq;
+    applyOtaHmacHeaders(wrongCtxReq, "12345678", "");
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/web/upload-archive", HTTP_POST, &wrongCtxReq, "web.zip", "ZIP"));
+    TEST_ASSERT_EQUAL_INT(403, wrongCtxReq.lastCode);
 }
 
 int main(int argc, char **argv) {
@@ -850,5 +1043,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_api_csrf_and_dns_rebinding_protection);
     RUN_TEST(test_api_content_type_enforcement);
     RUN_TEST(test_api_ota_token_rate_limiting_and_ap_mode);
+    RUN_TEST(test_api_config_mode_max_lifetime);
+    RUN_TEST(test_api_backup_password_boundaries);
+    RUN_TEST(test_api_ota_challenge_expiry_and_ring_buffer);
+    RUN_TEST(test_api_ota_auth_boundaries_and_context);
     return UNITY_END();
 }

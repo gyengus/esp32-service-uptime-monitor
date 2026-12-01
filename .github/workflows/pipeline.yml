@@ -184,15 +184,21 @@ jobs:
         run: python3 scripts/changelog.py --release-notes > release_notes.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: Release ${{ github.ref_name }}
-          body_path: release_notes.md
-          files: |
-            dist/*.bin
-            dist/web.zip
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            gh release edit "${{ github.ref_name }}" \
+              --title "Release ${{ github.ref_name }}" \
+              --notes-file release_notes.md
+            gh release upload "${{ github.ref_name }}" dist/*.bin dist/web.zip --clobber
+          else
+            gh release create "${{ github.ref_name }}" \
+              dist/*.bin dist/web.zip \
+              --title "Release ${{ github.ref_name }}" \
+              --notes-file release_notes.md \
+              --verify-tag
+          fi
 
   build-site:
     name: Assemble Static Site
@@ -235,7 +241,7 @@ jobs:
       - name: Install documentation tools
         run: |
           python -m pip install --upgrade pip
-          pip install markdown beautifulsoup4
+          pip install markdown beautifulsoup4 pyyaml
 
       - name: Assemble static documentation site
         run: python3 scripts/preview_site.py --build-only

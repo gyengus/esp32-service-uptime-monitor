@@ -473,13 +473,21 @@ public:
         return HostnameUtils::cleanHostname(input);
     }
 private:
+    struct OtaNonceSlot {
+        String nonce;
+        uint32_t expiry = 0;
+    };
+    static const size_t OTA_NONCE_SLOTS = 4;
     AsyncWebServer &server;
     String _pendingOtaMd5;
+    OtaNonceSlot _otaNonces[OTA_NONCE_SLOTS];
+    size_t _otaNonceWriteIdx = 0;
     String _otaUploadError;
     size_t _otaReceivedBytes = 0;
     bool _otaMutexHeld = false;
     bool _otaTaskSuspended = false;
     bool _otaStorageUnmounted = false;
+    bool verifyUploadChallenge(AsyncWebServerRequest *request, const String& expectedContext);
     void registerConfigEndpoints();
     void registerOtaEndpoints();
     void registerCommonEndpoints();

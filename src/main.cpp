@@ -30,6 +30,7 @@
 #include "MonitoredEntityRepository.h"
 #include "WsService.h"
 #include "WsLogStream.h"
+#include "WebSecurity.h"
 #include "esp_ota_ops.h"
 
 Ticker sntpSyncTicker;
@@ -47,9 +48,15 @@ bool isAPMode = false;
 volatile bool shouldRestart = false;
 volatile bool isOtaUpdating = false;
 unsigned long configModeLastActivity = 0;
+unsigned long configModeStartedAt = 0;
 
 void resetConfigModeActivity() {
     configModeLastActivity = millis();
+}
+
+void startConfigModeSession() {
+    configModeStartedAt = millis();
+    configModeLastActivity = configModeStartedAt;
 }
 
 TaskHandle_t MonitoringTaskHandle = NULL;
@@ -118,13 +125,16 @@ void setup() {
         return storage.isAvailable();
     });
     fileManager.setAuthCheck([](AsyncWebServerRequest *request) {
-        if (isConfigFunctionsEnabled || isAPMode) {
-            if (isConfigFunctionsEnabled) {
-                resetConfigModeActivity();
-            }
-            return true;
+        if (!isConfigFunctionsEnabled && !isAPMode) {
+            return false;
         }
-        return false;
+        if (request != nullptr && !WebSecurity::isRequestOriginTrusted(request)) {
+            return false;
+        }
+        if (isConfigFunctionsEnabled) {
+            resetConfigModeActivity();
+        }
+        return true;
     });
 #endif
 
@@ -299,8 +309,8 @@ void loop() {
 void configurationMode() {
     isAPMode = true;
 
-    Logger.info(MAINLOG, "Starting Setup AP (Open) - SSID: %s", WIFI_AP_SSID);
-    networkContext.startAPMode(WIFI_AP_SSID, "", 8, 4);
+    Logger.info(MAINLOG, "Starting Setup AP (WPA2-PSK) - SSID: %s", WIFI_AP_SSID);
+    networkContext.startAPMode(WIFI_AP_SSID, WIFI_AP_PASSWORD, 8, 4);
 
     dnsServer.start();
 
@@ -587,7 +597,7 @@ void handleButton() {
             if (!resetTriggered && duration >= 50 && duration < 5000) {
                 isConfigFunctionsEnabled = !isConfigFunctionsEnabled;
                 if (isConfigFunctionsEnabled) {
-                    resetConfigModeActivity();
+                    startConfigModeSession();
                 }
                 Logger.info(MAINLOG, "BOOT button pressed, configuration functions %s",
                             isConfigFunctionsEnabled ? "enabled" : "disabled");

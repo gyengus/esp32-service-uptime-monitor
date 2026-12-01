@@ -354,10 +354,134 @@ $.when($.ready).then(function() {
     });
 });
 
+async function hmacSha256Hex(keyStr, msgStr) {
+    if (typeof window !== 'undefined' && window.crypto && window.crypto.subtle) {
+        const enc = new TextEncoder();
+        const key = await window.crypto.subtle.importKey(
+            'raw',
+            enc.encode(keyStr),
+            { name: 'HMAC', hash: 'SHA-256' },
+            false,
+            ['sign']
+        );
+        const sig = await window.crypto.subtle.sign('HMAC', key, enc.encode(msgStr));
+        return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    // Pure-JS SHA-256 + HMAC-SHA256 fallback for non-HTTPS LAN origins (e.g. http://*.local)
+    const K = [
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    ];
+    function sha256Bytes(bytes) {
+        const h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+        const bitLen = bytes.length * 8;
+        const padLen = Math.ceil((bytes.length + 9) / 64) * 64;
+        const buf = new Uint8Array(padLen);
+        buf.set(bytes);
+        buf[bytes.length] = 0x80;
+        const dv = new DataView(buf.buffer);
+        dv.setUint32(padLen - 4, bitLen >>> 0, false);
+        dv.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+        const w = new Uint32Array(64);
+        for (let off = 0; off < padLen; off += 64) {
+            for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+            for (let i = 16; i < 64; i++) {
+                const s0 = ((w[i-15]>>>7)|(w[i-15]<<25)) ^ ((w[i-15]>>>18)|(w[i-15]<<14)) ^ (w[i-15]>>>3);
+                const s1 = ((w[i-2]>>>17)|(w[i-2]<<15)) ^ ((w[i-2]>>>19)|(w[i-2]<<13)) ^ (w[i-2]>>>10);
+                w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+            }
+            let [a,b,c,d,e,f,g,hh] = h;
+            for (let i = 0; i < 64; i++) {
+                const S1 = ((e>>>6)|(e<<26)) ^ ((e>>>11)|(e<<21)) ^ ((e>>>25)|(e<<7));
+                const ch = (e & f) ^ ((~e) & g);
+                const t1 = (hh + S1 + ch + K[i] + w[i]) >>> 0;
+                const S0 = ((a>>>2)|(a<<30)) ^ ((a>>>13)|(a<<19)) ^ ((a>>>22)|(a<<10));
+                const maj = (a & b) ^ (a & c) ^ (b & c);
+                const t2 = (S0 + maj) >>> 0;
+                hh = g; g = f; f = e; e = (d + t1) >>> 0;
+                d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+            }
+            h[0]=(h[0]+a)>>>0; h[1]=(h[1]+b)>>>0; h[2]=(h[2]+c)>>>0; h[3]=(h[3]+d)>>>0;
+            h[4]=(h[4]+e)>>>0; h[5]=(h[5]+f)>>>0; h[6]=(h[6]+g)>>>0; h[7]=(h[7]+hh)>>>0;
+        }
+        const out = new Uint8Array(32);
+        const outDv = new DataView(out.buffer);
+        for (let i = 0; i < 8; i++) outDv.setUint32(i * 4, h[i], false);
+        return out;
+    }
+    const enc = new TextEncoder();
+    let keyBytes = enc.encode(keyStr);
+    if (keyBytes.length > 64) keyBytes = sha256Bytes(keyBytes);
+    const kPad = new Uint8Array(64);
+    kPad.set(keyBytes);
+    const msgBytes = enc.encode(msgStr);
+    const inner = new Uint8Array(64 + msgBytes.length);
+    for (let i = 0; i < 64; i++) inner[i] = kPad[i] ^ 0x36;
+    inner.set(msgBytes, 64);
+    const innerHash = sha256Bytes(inner);
+    const outer = new Uint8Array(64 + 32);
+    for (let i = 0; i < 64; i++) outer[i] = kPad[i] ^ 0x5c;
+    outer.set(innerHash, 64);
+    const mac = sha256Bytes(outer);
+    return Array.from(mac).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function promptOtaToken() {
+    const fieldVal = ($('#otaToken').val() || '').trim();
+    if (fieldVal.length >= 8 && fieldVal !== '******') {
+        return fieldVal;
+    }
+    const entered = window.prompt('Enter your OTA upload token (min. 8 characters):');
+    if (!entered || entered.trim().length < 8) {
+        return null;
+    }
+    return entered.trim();
+}
+
+function getOtaAuthHeaders(otaToken, context, callback, onError) {
+    $.ajax({
+        type: 'GET',
+        url: '/ota/challenge',
+        cache: false,
+        success: function(data) {
+            const nonce = data && data.nonce ? data.nonce : '';
+            if (!nonce) {
+                onError('Failed to obtain OTA challenge nonce');
+                return;
+            }
+            hmacSha256Hex(otaToken, nonce + ':' + context).then(function(sig) {
+                callback({
+                    'X-OTA-Nonce': nonce,
+                    'X-OTA-Signature': sig
+                });
+            }).catch(function(err) {
+                onError('Failed to compute OTA signature: ' + err);
+            });
+        },
+        error: function(xhr) {
+            onError(xhr.responseText || 'Failed to request OTA challenge');
+        }
+    });
+}
+
 $('#backupButton').on('click', function() {
+    const password = window.prompt('Enter a password to encrypt the backup (min. 4 characters):');
+    if (password === null) return;
+    if (password.length < 4) {
+        showToast('#errorToast', 'Backup password must be at least 4 characters');
+        return;
+    }
+
     $.ajax({
         type: 'GET',
         url: '/api/config/backup',
+        headers: { 'X-Backup-Password': password },
         success: function(data) {
             const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
@@ -371,7 +495,7 @@ $('#backupButton').on('click', function() {
 
             URL.revokeObjectURL(url);
 
-            showSuccess('Backup downloaded successfully');
+            showSuccess('Encrypted backup downloaded successfully');
         },
         error: function(xhr, status, error) {
             showError(xhr, "Backup failed");
@@ -387,39 +511,59 @@ $('#restoreFile').on('change', function(event) {
     const file = event.target.files[0];
     if (!file) return;
 
-    const $btn = $('#restoreButton');
-    const $icon = $('#restoreIcon');
-    const $text = $('#restoreText');
-    const $spinner = $('#restoreSpinner');
-
-    $btn.prop('disabled', true);
-    $icon.addClass('d-none');
-    $spinner.removeClass('d-none');
-    $text.text('Restoring...');
-
-    const formData = new FormData();
-    formData.append('file', file);
-
-    $.ajax({
-        type: 'POST',
-        url: '/api/config/restore',
-        data: formData,
-        processData: false,
-        contentType: false,
-        success: function(response) {
-            showSuccess('Restore completed. The device will restart.');
-        },
-        error: function(xhr, status, error) {
-            showError(xhr, "Restore failed");
-        },
-        complete: function() {
-            $btn.prop('disabled', false);
-            $spinner.addClass('d-none');
-            $icon.removeClass('d-none');
-            $text.text('Restore configuration');
-            $('#restoreFile').val('');
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        let headers = {};
+        try {
+            const parsed = JSON.parse(e.target.result);
+            if (parsed && parsed.encrypted) {
+                const password = window.prompt('This backup is encrypted. Enter the backup password:');
+                if (password === null || password.length === 0) {
+                    $('#restoreFile').val('');
+                    return;
+                }
+                headers['X-Backup-Password'] = password;
+            }
+        } catch (_) {
+            // Let server validate JSON
         }
-    });
+
+        const $btn = $('#restoreButton');
+        const $icon = $('#restoreIcon');
+        const $text = $('#restoreText');
+        const $spinner = $('#restoreSpinner');
+
+        $btn.prop('disabled', true);
+        $icon.addClass('d-none');
+        $spinner.removeClass('d-none');
+        $text.text('Restoring...');
+
+        const formData = new FormData();
+        formData.append('file', file);
+
+        $.ajax({
+            type: 'POST',
+            url: '/api/config/restore',
+            headers: headers,
+            data: formData,
+            processData: false,
+            contentType: false,
+            success: function(response) {
+                showSuccess('Restore completed. The device will restart.');
+            },
+            error: function(xhr, status, error) {
+                showError(xhr, "Restore failed");
+            },
+            complete: function() {
+                $btn.prop('disabled', false);
+                $spinner.addClass('d-none');
+                $icon.removeClass('d-none');
+                $text.text('Restore configuration');
+                $('#restoreFile').val('');
+            }
+        });
+    };
+    reader.readAsText(file);
 });
 
 $('#updateWebButton').on('click', function() {
@@ -429,6 +573,13 @@ $('#updateWebButton').on('click', function() {
 $('#webArchiveFile').on('change', function(event) {
     const file = event.target.files[0];
     if (!file) return;
+
+    const otaToken = promptOtaToken();
+    if (!otaToken) {
+        $('#webArchiveFile').val('');
+        showToast('#errorToast', 'OTA upload token (min. 8 chars) is required');
+        return;
+    }
 
     let $btn = $('#updateWebButton');
     let $icon = $('#updateWebIcon');
@@ -440,34 +591,40 @@ $('#webArchiveFile').on('change', function(event) {
     $spinner.removeClass('d-none');
     $text.text('Updating Web UI...');
 
-    const formData = new FormData();
-    formData.append('archive', file);
+    function resetWebUI() {
+        $btn.prop('disabled', false);
+        $spinner.addClass('d-none');
+        $icon.removeClass('d-none');
+        $text.text('Update Web UI (.zip)');
+        $('#webArchiveFile').val('');
+    }
 
-    $.ajax({
-        type: 'POST',
-        url: '/api/web/upload-archive',
-        data: formData,
-        processData: false,
-        contentType: false,
-        success: function(response) {
-            $btn.prop('disabled', false);
-            $spinner.addClass('d-none');
-            $icon.removeClass('d-none');
-            $text.text('Update Web UI (.zip)');
-            $('#webArchiveFile').val('');
-            showSuccess('Web UI updated successfully! Reloading page in 3s...');
-            setTimeout(function() {
-                window.location.reload();
-            }, 3000);
-        },
-        error: function(xhr, status, error) {
-            $btn.prop('disabled', false);
-            $spinner.addClass('d-none');
-            $icon.removeClass('d-none');
-            $text.text('Update Web UI (.zip)');
-            $('#webArchiveFile').val('');
-            showError(xhr, "Web UI update failed");
-        }
+    getOtaAuthHeaders(otaToken, 'web', function(authHeaders) {
+        const formData = new FormData();
+        formData.append('archive', file);
+
+        $.ajax({
+            type: 'POST',
+            url: '/api/web/upload-archive',
+            headers: authHeaders,
+            data: formData,
+            processData: false,
+            contentType: false,
+            success: function(response) {
+                resetWebUI();
+                showSuccess('Web UI updated successfully! Reloading page in 3s...');
+                setTimeout(function() {
+                    window.location.reload();
+                }, 3000);
+            },
+            error: function(xhr, status, error) {
+                resetWebUI();
+                showError(xhr, "Web UI update failed");
+            }
+        });
+    }, function(errMsg) {
+        resetWebUI();
+        showToast('#errorToast', errMsg);
     });
 });
 
@@ -478,6 +635,13 @@ $('#updateFirmwareButton').on('click', function() {
 $('#firmwareBinaryFile').on('change', function(event) {
     const file = event.target.files[0];
     if (!file) return;
+
+    const otaToken = promptOtaToken();
+    if (!otaToken) {
+        $('#firmwareBinaryFile').val('');
+        showToast('#errorToast', 'OTA upload token (min. 8 chars) is required');
+        return;
+    }
 
     let $btn = $('#updateFirmwareButton');
     let $icon = $('#updateFirmwareIcon');
@@ -513,65 +677,77 @@ $('#firmwareBinaryFile').on('change', function(event) {
         window._resetFirmwareUI = resetFirmwareUI;
     }
 
-    $.ajax({
-        type: 'GET',
-        url: '/ota/start?mode=fr',
-        success: function() {
-            $text.text('Uploading firmware...');
+    getOtaAuthHeaders(otaToken, '', function(startAuthHeaders) {
+        $.ajax({
+            type: 'GET',
+            url: '/ota/start?mode=fr',
+            headers: startAuthHeaders,
+            success: function() {
+                getOtaAuthHeaders(otaToken, '', function(uploadAuthHeaders) {
+                    $text.text('Uploading firmware...');
 
-            const formData = new FormData();
-            formData.append('file', file, file.name);
+                    const formData = new FormData();
+                    formData.append('file', file, file.name);
 
-            const xhr = new XMLHttpRequest();
-            xhr.open('POST', '/ota/upload', true);
+                    const xhr = new XMLHttpRequest();
+                    xhr.open('POST', '/ota/upload', true);
+                    Object.keys(uploadAuthHeaders).forEach(function(k) {
+                        xhr.setRequestHeader(k, uploadAuthHeaders[k]);
+                    });
 
-            if (xhr.upload) {
-                xhr.upload.onprogress = function(e) {
-                    if (e.lengthComputable && e.total > 0) {
-                        const percent = Math.round((e.loaded / e.total) * 100);
-                        $progressBar.css('width', percent + '%');
-                        $progressText.text(percent + '% (' + Math.round(e.loaded / 1024) + ' / ' + Math.round(e.total / 1024) + ' KB)');
+                    if (xhr.upload) {
+                        xhr.upload.onprogress = function(e) {
+                            if (e.lengthComputable && e.total > 0) {
+                                const percent = Math.round((e.loaded / e.total) * 100);
+                                $progressBar.css('width', percent + '%');
+                                $progressText.text(percent + '% (' + Math.round(e.loaded / 1024) + ' / ' + Math.round(e.total / 1024) + ' KB)');
+                            }
+                        };
                     }
-                };
-            }
 
-            xhr.onload = function() {
-                if (xhr.status === 200) {
-                    $progressBar.removeClass('bg-warning bg-danger').addClass('bg-success');
-                    $progressBar.css('width', '100%');
-                    $progressText.text('100% - Firmware update successful!');
-                    $text.text('Rebooting...');
-                    showSuccess('Firmware update successful! The device is restarting...');
+                    xhr.onload = function() {
+                        if (xhr.status === 200) {
+                            $progressBar.removeClass('bg-warning bg-danger').addClass('bg-success');
+                            $progressBar.css('width', '100%');
+                            $progressText.text('100% - Firmware update successful!');
+                            $text.text('Rebooting...');
+                            showSuccess('Firmware update successful! The device is restarting...');
 
-                    let remaining = 6;
-                    $text.text('Rebooting (' + remaining + 's)...');
-                    const timer = setInterval(function() {
-                        remaining--;
-                        if (remaining > 0) {
+                            let remaining = 6;
                             $text.text('Rebooting (' + remaining + 's)...');
+                            const timer = setInterval(function() {
+                                remaining--;
+                                if (remaining > 0) {
+                                    $text.text('Rebooting (' + remaining + 's)...');
+                                } else {
+                                    clearInterval(timer);
+                                    waitForDeviceAndRedirect();
+                                }
+                            }, 1000);
                         } else {
-                            clearInterval(timer);
-                            waitForDeviceAndRedirect();
+                            let errMsg = 'Firmware upload failed (status ' + xhr.status + ')';
+                            if (xhr.responseText) errMsg += ': ' + xhr.responseText;
+                            resetFirmwareUI(errMsg);
                         }
-                    }, 1000);
-                } else {
-                    let errMsg = 'Firmware upload failed (status ' + xhr.status + ')';
-                    if (xhr.responseText) errMsg += ': ' + xhr.responseText;
+                    };
+
+                    xhr.onerror = function() {
+                        resetFirmwareUI('Network error occurred during firmware upload');
+                    };
+
+                    xhr.send(formData);
+                }, function(errMsg) {
                     resetFirmwareUI(errMsg);
-                }
-            };
-
-            xhr.onerror = function() {
-                resetFirmwareUI('Network error occurred during firmware upload');
-            };
-
-            xhr.send(formData);
-        },
-        error: function(xhr) {
-            let msg = 'Failed to initiate OTA session';
-            if (xhr.responseText) msg += ': ' + xhr.responseText;
-            resetFirmwareUI(msg);
-        }
+                });
+            },
+            error: function(xhr) {
+                let msg = 'Failed to initiate OTA session';
+                if (xhr.responseText) msg += ': ' + xhr.responseText;
+                resetFirmwareUI(msg);
+            }
+        });
+    }, function(errMsg) {
+        resetFirmwareUI(errMsg);
     });
 });
 
@@ -635,4 +811,5 @@ if (typeof window !== 'undefined') {
     window.get_remainingSeconds = () => remainingSeconds;
     window.set_remainingSeconds = (v) => { remainingSeconds = v; };
     window.initConfigWebSocket = initConfigWebSocket;
+    window.hmacSha256Hex = hmacSha256Hex;
 }

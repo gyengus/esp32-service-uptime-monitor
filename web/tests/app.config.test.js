@@ -63,6 +63,10 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
         if (options.success) {
           options.success({ status: 'success', message: 'Web UI updated successfully' });
         }
+      } else if (options.url === '/ota/challenge') {
+        if (options.success) {
+          options.success({ nonce: '0123456789abcdef0123456789abcdef', expiresIn: 30 });
+        }
       } else if (options.url === '/ota/start?mode=fr') {
         if (options.success) {
           options.success();
@@ -105,6 +109,8 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
         fail: vi.fn().mockReturnThis()
       };
     });
+
+    window.prompt = vi.fn().mockReturnValue('test_secret_1234');
   }
 
   beforeAll(async () => {
@@ -470,7 +476,7 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       }));
       expect(globalThis.URL.createObjectURL).toHaveBeenCalled();
       expect(clickSpy).toHaveBeenCalled();
-      expect($('#successToast .toast-body').text()).toContain('Backup downloaded successfully');
+      expect($('#successToast .toast-body').text()).toContain('Encrypted backup downloaded successfully');
 
       clickSpy.mockRestore();
     });
@@ -481,11 +487,12 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       expect(clickSpy).toHaveBeenCalled();
     });
 
-    it('uploads backup file and shows restart notification on restore', () => {
+    it('uploads backup file and shows restart notification on restore', async () => {
       const mockFile = new File(['{"config":{}}'], 'backup.json', { type: 'application/json' });
       const event = { target: { files: [mockFile] } };
 
       $('#restoreFile').trigger($.Event('change', event));
+      await vi.advanceTimersByTimeAsync(20);
 
       const restoreCall = $.ajax.mock.calls.find(c => c[0].url === '/api/config/restore');
       expect(restoreCall).toBeDefined();
@@ -501,11 +508,14 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       expect(clickSpy).toHaveBeenCalled();
     });
 
-    it('uploads web archive file and displays success notification', () => {
+    it('uploads web archive file and displays success notification', async () => {
       const mockZip = new File(['PK...'], 'web.zip', { type: 'application/zip' });
       const event = { target: { files: [mockZip] } };
 
       $('#webArchiveFile').trigger($.Event('change', event));
+      await vi.waitFor(() => {
+        expect($.ajax.mock.calls.find(c => c[0].url === '/api/web/upload-archive')).toBeDefined();
+      });
 
       const updateCall = $.ajax.mock.calls.find(c => c[0].url === '/api/web/upload-archive');
       expect(updateCall).toBeDefined();
@@ -521,9 +531,10 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       expect(clickSpy).toHaveBeenCalled();
     });
 
-    it('starts OTA and uploads firmware binary file with progress', () => {
+    it('starts OTA and uploads firmware binary file with progress', async () => {
       const mockXHR = {
         open: vi.fn(),
+        setRequestHeader: vi.fn(),
         send: vi.fn().mockImplementation(function() {
           this.status = 200;
           if (this.onload) this.onload();
@@ -541,11 +552,15 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       const event = { target: { files: [mockBin] } };
 
       $('#firmwareBinaryFile').trigger($.Event('change', event));
+      await vi.waitFor(() => {
+        expect(mockXHR.send).toHaveBeenCalled();
+      });
 
       const otaStartCall = $.ajax.mock.calls.find(c => c[0].url === '/ota/start?mode=fr');
       expect(otaStartCall).toBeDefined();
       expect(mockXHR.open).toHaveBeenCalledWith('POST', '/ota/upload', true);
-      expect(mockXHR.send).toHaveBeenCalled();
+      expect(mockXHR.setRequestHeader).toHaveBeenCalledWith('X-OTA-Nonce', expect.any(String));
+      expect(mockXHR.setRequestHeader).toHaveBeenCalledWith('X-OTA-Signature', expect.any(String));
       expect($('#successToast .toast-body').text()).toContain('Firmware update successful');
 
       // Simulate reboot countdown and health polling
@@ -557,7 +572,7 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       globalThis.XMLHttpRequest = origXHR;
     });
 
-    it('retries health check if device is still rebooting and redirects after recovery', () => {
+    it('retries health check if device is still rebooting and redirects after recovery', async () => {
       let healthAttempts = 0;
       const origAjax = $.ajax;
       $.ajax = vi.fn().mockImplementation((options) => {
@@ -575,6 +590,7 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
 
       const mockXHR = {
         open: vi.fn(),
+        setRequestHeader: vi.fn(),
         send: vi.fn().mockImplementation(function() {
           this.status = 200;
           if (this.onload) this.onload();
@@ -587,6 +603,9 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       const mockBin = new File(['firmware'], 'firmware.bin', { type: 'application/octet-stream' });
       $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [mockBin] } }));
 
+      await vi.waitFor(() => {
+        expect(mockXHR.send).toHaveBeenCalled();
+      });
       vi.advanceTimersByTime(6000);
       expect(healthAttempts).toBe(1);
       expect($('#updateFirmwareText').text()).toBe('Waiting for device...');
@@ -845,57 +864,63 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       $.ajax = origAjax;
     });
 
-    it('handles restore error and web archive error', () => {
-      vi.useFakeTimers();
-      $.ajax.mockImplementationOnce((options) => {
-        if (options.url === '/api/config/restore' && options.error) {
+    it('handles restore error and web archive error', async () => {
+      $.ajax.mockImplementation((options) => {
+        if (options.url === '/ota/challenge' && options.success) {
+          options.success({ nonce: '0123456789abcdef0123456789abcdef' });
+        } else if (options.url === '/api/config/restore' && options.error) {
           options.error({ responseText: 'Restore Corrupt' }, 400, 'Error');
-        }
-        if (options.complete) options.complete();
-        return { fail: vi.fn().mockReturnThis(), always: vi.fn() };
-      });
-      const file = new File(['bad'], 'bad.json', { type: 'application/json' });
-      $('#restoreFile').trigger($.Event('change', { target: { files: [file] } }));
-      expect($('#errorToast .toast-body').text()).toBe('Restore failed');
-
-      // Web archive error
-      $.ajax.mockImplementationOnce((options) => {
-        if (options.url === '/api/web/upload-archive' && options.error) {
+          if (options.complete) options.complete();
+        } else if (options.url === '/api/web/upload-archive' && options.error) {
           options.error({ responseText: 'Archive Error' }, 500, 'Error');
         }
         return { fail: vi.fn().mockReturnThis(), always: vi.fn() };
       });
+      const file = new File(['bad'], 'bad.json', { type: 'application/json' });
+      $('#restoreFile').trigger($.Event('change', { target: { files: [file] } }));
+      await vi.waitFor(() => {
+        expect($('#errorToast .toast-body').text()).toBe('Restore failed');
+      });
+
+      // Web archive error
       const zipFile = new File(['badzip'], 'bad.zip', { type: 'application/zip' });
       $('#webArchiveFile').trigger($.Event('change', { target: { files: [zipFile] } }));
-      expect($('#errorToast .toast-body').text()).toBe('Web UI update failed');
+      await vi.waitFor(() => {
+        expect($('#errorToast .toast-body').text()).toBe('Web UI update failed');
+      });
 
       // Web archive success triggers reload after 3000ms
+      vi.useFakeTimers();
       const origLocation = window.location;
       delete window.location;
       window.location = { reload: vi.fn(), href: '/config.html' };
 
-      $.ajax.mockImplementationOnce((options) => {
-        if (options.url === '/api/web/upload-archive' && options.success) {
+      $.ajax.mockImplementation((options) => {
+        if (options.url === '/ota/challenge' && options.success) {
+          options.success({ nonce: '0123456789abcdef0123456789abcdef' });
+        } else if (options.url === '/api/web/upload-archive' && options.success) {
           options.success({ status: 'success' });
         }
         return { fail: vi.fn().mockReturnThis(), always: vi.fn() };
       });
       $('#webArchiveFile').trigger($.Event('change', { target: { files: [zipFile] } }));
-      expect($('#successToast .toast-body').text()).toContain('Web UI updated successfully');
+      await vi.waitFor(() => {
+        expect($('#successToast .toast-body').text()).toContain('Web UI updated successfully');
+      });
       vi.advanceTimersByTime(3100);
       expect(window.location.reload).toHaveBeenCalled();
       window.location = origLocation;
       vi.useRealTimers();
     });
 
-    it('handles firmware upload error and upload progress event', () => {
-      vi.useFakeTimers();
+    it('handles firmware upload error and upload progress event', async () => {
       let capturedProgress = null;
       let capturedOnload = null;
       let capturedOnerror = null;
 
       const mockXHR = {
         open: vi.fn(),
+        setRequestHeader: vi.fn(),
         send: vi.fn().mockImplementation(function() {
           capturedOnload = this.onload;
           capturedOnerror = this.onerror;
@@ -911,6 +936,9 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
 
       const mockBin = new File(['binary'], 'fw.bin', { type: 'application/octet-stream' });
       $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [mockBin] } }));
+      await vi.waitFor(() => {
+        expect(mockXHR.send).toHaveBeenCalled();
+      });
 
       // 1. Progress event
       if (capturedProgress) {
@@ -928,28 +956,39 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       expect($('#errorToast .toast-body').text()).toContain('Internal Flash Error');
 
       // 3. Network error
+      mockXHR.send.mockClear();
       $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [mockBin] } }));
+      await vi.waitFor(() => {
+        expect(mockXHR.send).toHaveBeenCalled();
+      });
       if (capturedOnerror) capturedOnerror();
       expect($('#errorToast .toast-body').text()).toContain('Network error occurred during firmware upload');
 
       // 4. OTA start error
-      $.ajax.mockImplementationOnce((options) => {
-        if (options.url === '/ota/start?mode=fr' && options.error) {
+      const origAjax = $.ajax;
+      $.ajax.mockImplementation((options) => {
+        if (options.url === '/ota/challenge' && options.success) {
+          options.success({ nonce: '0123456789abcdef0123456789abcdef' });
+        } else if (options.url === '/ota/start?mode=fr' && options.error) {
           options.error({ responseText: 'Session locked' });
         }
         return { fail: vi.fn().mockReturnThis(), always: vi.fn() };
       });
       $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [mockBin] } }));
-      expect($('#errorToast .toast-body').text()).toContain('Session locked');
+      await vi.waitFor(() => {
+        expect($('#errorToast .toast-body').text()).toContain('Session locked');
+      });
 
+      $.ajax = origAjax;
       globalThis.XMLHttpRequest = origXHR;
-      vi.useRealTimers();
     });
 
-    it('resets firmware UI hiding progress container when no error is provided', () => {
+    it('resets firmware UI hiding progress container when no error is provided', async () => {
       const mockBin = new File(['firmware'], 'firmware.bin', { type: 'application/octet-stream' });
       $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [mockBin] } }));
-      expect(window._resetFirmwareUI).toBeDefined();
+      await vi.waitFor(() => {
+        expect(window._resetFirmwareUI).toBeDefined();
+      });
 
       $('#firmwareProgressContainer').removeClass('d-none');
       window._resetFirmwareUI();
@@ -957,7 +996,7 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       expect($('#updateFirmwareButton').prop('disabled')).toBe(false);
     });
 
-    it('handles health check timeout reaching maximum attempts', () => {
+    it('handles health check timeout reaching maximum attempts', async () => {
       vi.useFakeTimers();
       const origLocation = window.location;
       delete window.location;
@@ -968,6 +1007,10 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
           if (options.error) options.error();
           return { fail: vi.fn().mockReturnThis(), always: vi.fn() };
         }
+        if (options.url === '/ota/challenge') {
+          if (options.success) options.success({ nonce: '0123456789abcdef0123456789abcdef' });
+          return { fail: vi.fn().mockReturnThis(), always: vi.fn() };
+        }
         if (options.url === '/ota/start?mode=fr') {
           if (options.success) options.success();
           return { fail: vi.fn().mockReturnThis(), always: vi.fn() };
@@ -976,6 +1019,7 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
 
       const mockXHR = {
         open: vi.fn(),
+        setRequestHeader: vi.fn(),
         send: vi.fn().mockImplementation(function() {
           this.status = 200;
           if (this.onload) this.onload();
@@ -988,8 +1032,11 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       const mockBin = new File(['firmware'], 'firmware.bin', { type: 'application/octet-stream' });
       $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [mockBin] } }));
 
+      // Flush async crypto promises under fake timers
+      await vi.advanceTimersByTimeAsync(100);
+
       // Complete 6s reboot timer
-      vi.advanceTimersByTime(6000);
+      await vi.advanceTimersByTimeAsync(6000);
 
       // Advance through 21 failed health check attempts (each 1500ms)
       for (let i = 0; i < 22; i++) {
@@ -1067,6 +1114,54 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
 
       globalThis.WebSocket = origWS;
       window.location = origLocation;
+    });
+
+    it('computes RFC 4231 HMAC-SHA256 using pure-JS fallback when crypto.subtle is unavailable', async () => {
+      const origCrypto = window.crypto;
+      Object.defineProperty(window, 'crypto', { value: undefined, configurable: true });
+      try {
+        const sig = await window.hmacSha256Hex('Jefe', 'what do ya want for nothing?');
+        expect(sig).toBe('5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
+      } finally {
+        Object.defineProperty(window, 'crypto', { value: origCrypto, configurable: true });
+      }
+    });
+
+    it('validates backup password prompt, encrypted restore header, and OTA token prompt negative paths', async () => {
+      // 1. Backup prompt cancelled (null) or too short (< 4 chars) -> no AJAX call
+      $.ajax.mockClear();
+      window.prompt = vi.fn().mockReturnValueOnce(null);
+      $('#backupButton').trigger('click');
+      expect($.ajax).not.toHaveBeenCalled();
+
+      window.prompt = vi.fn().mockReturnValueOnce('abc');
+      $('#backupButton').trigger('click');
+      expect($.ajax).not.toHaveBeenCalled();
+      expect($('#errorToast .toast-body').text()).toContain('at least 4 characters');
+
+      // 2. Encrypted restore prompts for password and sends X-Backup-Password header
+      window.prompt = vi.fn().mockReturnValueOnce('my_backup_pw');
+      const encFile = new File(['{"encrypted":true,"alg":"AES-256-GCM"}'], 'enc.json', { type: 'application/json' });
+      $('#restoreFile').trigger($.Event('change', { target: { files: [encFile] } }));
+      await vi.waitFor(() => {
+        const call = $.ajax.mock.calls.find(c => c[0].url === '/api/config/restore');
+        expect(call).toBeDefined();
+        expect(call[0].headers['X-Backup-Password']).toBe('my_backup_pw');
+      });
+
+      // 3. Cancelled or short OTA token aborts web & firmware uploads before /ota/challenge
+      $.ajax.mockClear();
+      $('#otaToken').val('******');
+      window.prompt = vi.fn().mockReturnValue('short');
+      const zipFile = new File(['PK'], 'web.zip', { type: 'application/zip' });
+      $('#webArchiveFile').trigger($.Event('change', { target: { files: [zipFile] } }));
+      expect($.ajax).not.toHaveBeenCalled();
+      expect($('#errorToast .toast-body').text()).toContain('min. 8 chars');
+
+      const binFile = new File(['BIN'], 'fw.bin', { type: 'application/octet-stream' });
+      $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [binFile] } }));
+      expect($.ajax).not.toHaveBeenCalled();
+      expect($('#errorToast .toast-body').text()).toContain('min. 8 chars');
     });
   });
 });

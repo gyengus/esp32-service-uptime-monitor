@@ -66,9 +66,12 @@ static bool isSafeFilename(const String& name) {
 static bool isProtectedSystemFile(const String& name) {
     String lower = name;
     lower.toLowerCase();
-    if (lower == "index.html" || lower == "config.html" || lower == "app.js" ||
-        lower == "app.config.js" || lower == ".version" || lower == "config.json" ||
-        lower == "monitored_entities.json" || lower.endsWith(".bin")) {
+    if (lower == "index.html" || lower == "config.html" || lower == "filemanager.html" ||
+        lower == "api-docs.html" || lower == "openapi.yaml" || lower == "license" ||
+        lower == "app.js" || lower == "app.config.js" || lower == ".version" ||
+        lower == "config.json" || lower == "monitored_entities.json" ||
+        lower.endsWith(".bin") || lower.endsWith(".html") || lower.endsWith(".js") ||
+        lower.endsWith(".css") || lower.endsWith(".svg")) {
         return true;
     }
     return false;
