@@ -918,6 +918,12 @@ void test_api_backup_password_boundaries(void) {
     reqBadInner.setHeader("X-Backup-Password", "abcd");
     TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/config/restore", HTTP_POST, &reqBadInner, "backup.json", badInnerEnc));
     TEST_ASSERT_EQUAL_INT(400, reqBadInner.lastCode);
+
+    // Oversized restore payload (>32 KB on non-PSRAM targets) returns 413 Payload Too Large
+    String oversized(std::string(32769, 'a').c_str());
+    AsyncWebServerRequest reqTooLarge;
+    TEST_ASSERT_TRUE(testServer->dispatchUpload("/api/config/restore", HTTP_POST, &reqTooLarge, "backup.json", oversized));
+    TEST_ASSERT_EQUAL_INT(413, reqTooLarge.lastCode);
 }
 
 // Verify /ota/challenge AP/origin restrictions, 30s TTL expiry, and 4-slot nonce ring buffer

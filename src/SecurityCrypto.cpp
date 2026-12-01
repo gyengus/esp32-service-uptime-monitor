@@ -7,6 +7,8 @@
 #include <esp_random.h>
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
+#include <mbedtls/pkcs5.h>
+#include <mbedtls/platform_util.h>
 #include <mbedtls/sha256.h>
 #else
 #include <cstdio>
@@ -180,7 +182,64 @@ void xorKeystream(const uint8_t key[32], const uint8_t iv[12], uint8_t* buf, siz
 } // namespace
 #endif // UNIT_TEST
 
-static void deriveKey(const uint8_t salt[16], const String& password, uint8_t outKey[32]) {
+static constexpr uint32_t DEFAULT_PBKDF2_ITERATIONS = 10000;
+static constexpr uint32_t MIN_PBKDF2_ITERATIONS = 1000;
+static constexpr uint32_t MAX_PBKDF2_ITERATIONS = 50000;
+
+static void secureZero(void* ptr, size_t len) {
+#ifndef UNIT_TEST
+    mbedtls_platform_zeroize(ptr, len);
+#else
+    volatile uint8_t* p = static_cast<volatile uint8_t*>(ptr);
+    while (len--) *p++ = 0;
+#endif
+}
+
+static bool deriveKeyPbkdf2(const uint8_t salt[16], const String& password, uint32_t iterations, uint8_t outKey[32]) {
+    if (iterations < MIN_PBKDF2_ITERATIONS || iterations > MAX_PBKDF2_ITERATIONS) {
+        return false;
+    }
+#ifndef UNIT_TEST
+    return mbedtls_pkcs5_pbkdf2_hmac_ext(
+               MBEDTLS_MD_SHA256,
+               reinterpret_cast<const unsigned char*>(password.c_str()),
+               password.length(),
+               salt,
+               16,
+               iterations,
+               32,
+               outKey) == 0;
+#else
+    // RFC 2898 PBKDF2-HMAC-SHA256 for single 32-byte block (dkLen == hLen)
+    uint8_t saltBlock[16 + 4];
+    memcpy(saltBlock, salt, 16);
+    saltBlock[16] = 0x00;
+    saltBlock[17] = 0x00;
+    saltBlock[18] = 0x00;
+    saltBlock[19] = 0x01;
+
+    uint8_t u[32];
+    uint8_t t[32];
+    const uint8_t* pw = reinterpret_cast<const uint8_t*>(password.c_str());
+    size_t pwLen = password.length();
+
+    hmacSha256Raw(pw, pwLen, saltBlock, sizeof(saltBlock), u);
+    memcpy(t, u, sizeof(t));
+    for (uint32_t i = 1; i < iterations; i++) {
+        hmacSha256Raw(pw, pwLen, u, sizeof(u), u);
+        for (size_t j = 0; j < sizeof(t); j++) {
+            t[j] ^= u[j];
+        }
+    }
+    memcpy(outKey, t, 32);
+    secureZero(u, sizeof(u));
+    secureZero(t, sizeof(t));
+    return true;
+#endif
+}
+
+// Legacy KDF kept for backwards-compatible decryption of v1 backups without a "kdf" field.
+static void deriveKeyLegacy(const uint8_t salt[16], const String& password, uint8_t outKey[32]) {
     std::vector<uint8_t> buf(16 + password.length());
     memcpy(buf.data(), salt, 16);
     if (password.length() > 0) {
@@ -203,6 +262,7 @@ static void deriveKey(const uint8_t salt[16], const String& password, uint8_t ou
         sha256Raw(tmp, sizeof(tmp), outKey);
     }
 #endif
+    secureZero(buf.data(), buf.size());
 }
 
 String hmacSha256Hex(const String& key, const String& message) {
@@ -233,7 +293,10 @@ bool encryptBackupJson(const String& plaintextJson, const String& password, Stri
     uint8_t tag[16];
     randomBytes(salt, sizeof(salt));
     randomBytes(iv, sizeof(iv));
-    deriveKey(salt, password, key);
+    if (!deriveKeyPbkdf2(salt, password, DEFAULT_PBKDF2_ITERATIONS, key)) {
+        secureZero(key, sizeof(key));
+        return false;
+    }
 
     size_t len = plaintextJson.length();
     std::vector<uint8_t> ciphertext(len);
@@ -252,7 +315,7 @@ bool encryptBackupJson(const String& plaintextJson, const String& password, Stri
             sizeof(tag), tag);
     }
     mbedtls_gcm_free(&gcm);
-    memset(key, 0, sizeof(key));
+    secureZero(key, sizeof(key));
     if (rc != 0) return false;
 #else
     memcpy(ciphertext.data(), plaintextJson.c_str(), len);
@@ -263,12 +326,14 @@ bool encryptBackupJson(const String& plaintextJson, const String& password, Stri
     uint8_t fullMac[32];
     hmacSha256Raw(key, sizeof(key), macInput.data(), macInput.size(), fullMac);
     memcpy(tag, fullMac, sizeof(tag));
-    memset(key, 0, sizeof(key));
+    secureZero(key, sizeof(key));
 #endif
 
     JsonDocument doc;
     doc["encrypted"] = true;
     doc["alg"] = "AES-256-GCM";
+    doc["kdf"] = "PBKDF2-HMAC-SHA256";
+    doc["iter"] = DEFAULT_PBKDF2_ITERATIONS;
     doc["salt"] = toHex(salt, sizeof(salt));
     doc["iv"] = toHex(iv, sizeof(iv));
     doc["tag"] = toHex(tag, sizeof(tag));
@@ -300,7 +365,18 @@ bool decryptBackupObject(const JsonObjectConst& doc, const String& password, Str
     if (!fromHex(dataHex, ciphertext.data(), len)) return false;
 
     uint8_t key[32];
-    deriveKey(salt, password, key);
+    String kdf = doc["kdf"] | "";
+    if (kdf == "PBKDF2-HMAC-SHA256") {
+        uint32_t iterations = doc["iter"] | 0U;
+        if (!deriveKeyPbkdf2(salt, password, iterations, key)) {
+            secureZero(key, sizeof(key));
+            return false;
+        }
+    } else if (kdf.length() == 0) {
+        deriveKeyLegacy(salt, password, key);
+    } else {
+        return false;
+    }
     std::vector<uint8_t> plaintext(len);
 
 #ifndef UNIT_TEST
@@ -317,7 +393,7 @@ bool decryptBackupObject(const JsonObjectConst& doc, const String& password, Str
             plaintext.data());
     }
     mbedtls_gcm_free(&gcm);
-    memset(key, 0, sizeof(key));
+    secureZero(key, sizeof(key));
     if (rc != 0) return false;
 #else
     std::vector<uint8_t> macInput(sizeof(iv) + len);
@@ -328,12 +404,12 @@ bool decryptBackupObject(const JsonObjectConst& doc, const String& password, Str
     volatile uint8_t diff = 0;
     for (size_t i = 0; i < sizeof(tag); i++) diff |= (fullMac[i] ^ tag[i]);
     if (diff != 0) {
-        memset(key, 0, sizeof(key));
+        secureZero(key, sizeof(key));
         return false;
     }
     memcpy(plaintext.data(), ciphertext.data(), len);
     xorKeystream(key, iv, plaintext.data(), len);
-    memset(key, 0, sizeof(key));
+    secureZero(key, sizeof(key));
 #endif
 
     outPlaintextJson = "";

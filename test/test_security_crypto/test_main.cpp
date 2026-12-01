@@ -59,9 +59,15 @@ void test_backup_encrypt_decrypt_boundaries_and_tampering(void) {
     TEST_ASSERT_FALSE(SecurityCrypto::encryptBackupJson("{\"a\":1}", "abc", outEnc));
     TEST_ASSERT_FALSE(SecurityCrypto::encryptBackupJson("", "abcd", outEnc));
 
-    // Boundary: 4-character password succeeds
+    // Boundary: 4-character password succeeds and emits PBKDF2-HMAC-SHA256 metadata
     const String sample = "{\"config\":{\"hostname\":\"esp-test\",\"wifiPassword\":\"p@ss\"},\"entities\":[]}";
     TEST_ASSERT_TRUE(SecurityCrypto::encryptBackupJson(sample, "abcd", outEnc));
+    {
+        JsonDocument metaDoc;
+        TEST_ASSERT_FALSE(deserializeJson(metaDoc, outEnc));
+        TEST_ASSERT_EQUAL_STRING("PBKDF2-HMAC-SHA256", metaDoc["kdf"].as<const char*>());
+        TEST_ASSERT_EQUAL_UINT32(10000, metaDoc["iter"].as<uint32_t>());
+    }
     TEST_ASSERT_TRUE(SecurityCrypto::decryptBackupJson(outEnc, "abcd", outPlain));
     TEST_ASSERT_EQUAL_STRING(sample.c_str(), outPlain.c_str());
 
@@ -73,6 +79,21 @@ void test_backup_encrypt_decrypt_boundaries_and_tampering(void) {
     TEST_ASSERT_FALSE(SecurityCrypto::decryptBackupJson("not-json", "abcd", outPlain));
     TEST_ASSERT_FALSE(SecurityCrypto::decryptBackupJson("{\"encrypted\":false}", "abcd", outPlain));
     TEST_ASSERT_FALSE(SecurityCrypto::decryptBackupJson("{\"encrypted\":true,\"alg\":\"AES-128-GCM\"}", "abcd", outPlain));
+
+    // Unknown KDF or out-of-bounds iteration counts are rejected
+    {
+        JsonDocument badKdfDoc;
+        deserializeJson(badKdfDoc, outEnc);
+        badKdfDoc["kdf"] = "UNKNOWN-KDF";
+        TEST_ASSERT_FALSE(SecurityCrypto::decryptBackupObject(badKdfDoc.as<JsonObjectConst>(), "abcd", outPlain));
+
+        badKdfDoc["kdf"] = "PBKDF2-HMAC-SHA256";
+        badKdfDoc["iter"] = 999;
+        TEST_ASSERT_FALSE(SecurityCrypto::decryptBackupObject(badKdfDoc.as<JsonObjectConst>(), "abcd", outPlain));
+
+        badKdfDoc["iter"] = 50001;
+        TEST_ASSERT_FALSE(SecurityCrypto::decryptBackupObject(badKdfDoc.as<JsonObjectConst>(), "abcd", outPlain));
+    }
 
     // Tampered ciphertext fails tag verification
     JsonDocument doc;

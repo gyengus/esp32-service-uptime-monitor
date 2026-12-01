@@ -27,7 +27,16 @@ static PSRAMAllocator psramAllocator;
 
 static const size_t MAX_CONFIG_BODY_SIZE = 4096;
 static const size_t MAX_ENTITY_BODY_SIZE = 4096;
-static const size_t MAX_RESTORE_BODY_SIZE = 65536;
+static const size_t MAX_RESTORE_BODY_SIZE_PSRAM = 65536;
+static const size_t MAX_RESTORE_BODY_SIZE_INTERNAL = 32768;
+
+static size_t getMaxRestoreBodySize() {
+#ifndef UNIT_TEST
+    return psramFound() ? MAX_RESTORE_BODY_SIZE_PSRAM : MAX_RESTORE_BODY_SIZE_INTERNAL;
+#else
+    return MAX_RESTORE_BODY_SIZE_INTERNAL;
+#endif
+}
 
 static uint8_t failedOtaAttempts = 0;
 static uint32_t otaLockoutUntil = 0;
@@ -247,7 +256,7 @@ void Api::registerConfigEndpoints() {
      *       '403':
      *         description: Configuration mode disabled
      *       '413':
-     *         description: Backup payload exceeds maximum allowed size (32 KB)
+     *         description: Backup payload exceeds maximum allowed size (32 KB without PSRAM, 64 KB with PSRAM)
      *       '500':
      *         description: Storage unavailable or failed to write config files
      */
@@ -276,23 +285,28 @@ void Api::registerConfigEndpoints() {
 
         String* body = (String*)request->_tempObject;
         if (body) {
-            if (body->length() + len > MAX_RESTORE_BODY_SIZE) {
+            const size_t maxRestoreSize = getMaxRestoreBodySize();
+            if (body->length() + len > maxRestoreSize) {
                 request->send(413, "application/json", "{\"status\":\"error\",\"message\":\"Payload Too Large\"}");
                 delete body;
                 request->_tempObject = nullptr;
                 return;
             }
+            body->reserve(body->length() + len);
             for (size_t i = 0; i < len; i++) *body += (char)data[i];
         }
 
         if (final && body) {
             JsonDocument doc(&psramAllocator);
             DeserializationError error = deserializeJson(doc, *body);
+            // Release raw upload buffer immediately to reduce peak internal DRAM usage during decryption and validation.
+            delete body;
+            request->_tempObject = nullptr;
+            body = nullptr;
 
             if (error) {
                 Logger.error(MAINLOG, "Restore failed: JSON parse error: %s", error.c_str());
                 request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid JSON\"}");
-                delete body; request->_tempObject = nullptr;
                 return;
             }
 
@@ -306,14 +320,12 @@ void Api::registerConfigEndpoints() {
                 if (!SecurityCrypto::decryptBackupObject(doc.as<JsonObjectConst>(), backupPassword, decryptedJson)) {
                     Logger.warning(MAINLOG, "Restore failed: invalid backup password or corrupted encrypted backup");
                     request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid backup password or corrupted encrypted backup\"}");
-                    delete body; request->_tempObject = nullptr;
                     return;
                 }
                 doc.clear();
                 error = deserializeJson(doc, decryptedJson);
                 if (error) {
                     request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Decrypted backup is not valid JSON\"}");
-                    delete body; request->_tempObject = nullptr;
                     return;
                 }
             }
@@ -322,13 +334,11 @@ void Api::registerConfigEndpoints() {
 
             if (!root.containsKey("config") || !root.containsKey("entities")) {
                 request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Missing config or entities\"}");
-                delete body; request->_tempObject = nullptr;
                 return;
             }
 
             if (!root["entities"].is<JsonArray>() || !root["config"].is<JsonObject>()) {
                 request->send(400, "application/json", "{\"status\":\"error\",\"message\":\"Invalid structure in backup\"}");
-                delete body; request->_tempObject = nullptr;
                 return;
             }
 
@@ -383,8 +393,6 @@ void Api::registerConfigEndpoints() {
 
             bool configSaved = storage.writeFile(CONFIG_FILE_PATH, configJson);
             bool entitiesSaved = storage.writeFile(ENTITIES_FILE_PATH, entitiesJson);
-
-            delete body; request->_tempObject = nullptr;
 
             if (configSaved && entitiesSaved) {
                 Logger.info(MAINLOG, "Restore completed successfully");
