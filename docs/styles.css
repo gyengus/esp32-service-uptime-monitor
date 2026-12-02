@@ -1373,7 +1373,112 @@ code {
 .markdown-body.is-swagger {
   padding: 0;
   overflow: hidden;
-  background: #fafafa;
+  background: #ffffff;
+}
+
+.markdown-body.is-swagger .swagger-noscript {
+  padding: 28px 32px;
+  color: var(--text);
+}
+
+.markdown-body.is-swagger .swagger-ui {
+  font-family: var(--font-sans);
+}
+
+.markdown-body.is-swagger .swagger-ui .topbar {
+  display: none;
+}
+
+.markdown-body.is-swagger .swagger-ui .wrapper {
+  padding: 0 24px;
+}
+
+.markdown-body.is-swagger .swagger-ui .info {
+  margin: 28px 0 20px;
+}
+
+.markdown-body.is-swagger .swagger-ui .servers input[type="text"] {
+  min-width: 280px;
+}
+
+.markdown-body.is-swagger .swagger-ui .scheme-container {
+  background: #f8fafc;
+  box-shadow: none;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  padding: 20px 0;
+}
+
+/* Subtle dark-mode integration for embedded Swagger UI */
+:root[data-theme="dark"] .markdown-body.is-swagger {
+  background: var(--surface);
+}
+
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui {
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .info .title,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .info h1,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .info h2,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .info h3,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .info h4,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .info p,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .info li,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .opblock-tag,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .opblock .opblock-summary-path,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .opblock .opblock-summary-description,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .opblock-description-wrapper p,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .parameter__name,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .parameter__type,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .response-col_status,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .response-col_description,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui table thead tr td,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui table thead tr th,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .model-title,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .model,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .prop-name,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .servers-title,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .servers > label,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .tab li button.tablinks,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui section.models h4 {
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .opblock-tag small,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .computed-url,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .parameter__in,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .model .property.primitive {
+  color: var(--text-muted);
+}
+
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .scheme-container,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .opblock-section-header,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui section.models .model-container {
+  background: var(--surface-elevated);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui section.models,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .opblock-tag {
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui input[type="text"],
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui select,
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui textarea {
+  background: var(--bg);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui .btn {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+:root[data-theme="dark"] .markdown-body.is-swagger .swagger-ui svg.arrow {
+  fill: var(--text-muted);
 }
 
 .swagger-iframe {
@@ -1455,24 +1560,24 @@ code {
     padding-top: 10px;
     border-top: 1px solid var(--border);
   }
-  .markdown-body {
+  .markdown-body:not(.is-swagger) {
     padding: 20px 16px;
   }
 }
 
-.markdown-body h1,
-.markdown-body h2,
-.markdown-body h3 {
+.markdown-body:not(.is-swagger) h1,
+.markdown-body:not(.is-swagger) h2,
+.markdown-body:not(.is-swagger) h3 {
   margin-top: 1.6em;
   margin-bottom: 0.6em;
   line-height: 1.25;
 }
 
-.markdown-body h1:first-child {
+.markdown-body:not(.is-swagger) h1:first-child {
   margin-top: 0;
 }
 
-.markdown-body pre {
+.markdown-body:not(.is-swagger) pre {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -1480,12 +1585,12 @@ code {
   overflow-x: auto;
 }
 
-.markdown-body pre code {
+.markdown-body:not(.is-swagger) pre code {
   background: transparent;
   padding: 0;
 }
 
-.markdown-body table {
+.markdown-body:not(.is-swagger) table {
   display: block;
   overflow-x: auto;
   border: 1px solid var(--border);
@@ -1493,7 +1598,7 @@ code {
   margin: 16px 0;
 }
 
-.markdown-body blockquote {
+.markdown-body:not(.is-swagger) blockquote {
   margin: 16px 0;
   padding: 10px 16px;
   border-left: 3px solid var(--accent);
