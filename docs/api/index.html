@@ -58,10 +58,11 @@
           if (
             res.url &&
             res.url.endsWith('openapi.yaml') &&
+            typeof res.text === 'string' &&
             window.location.protocol === 'http:' &&
             !['localhost', '127.0.0.1'].includes(window.location.hostname)
           ) {
-            res.text = res.text.replace(
+            res.text = res.text.replaceAll(
               'default: esp32-service-uptime-monitor.local',
               `default: ${window.location.host}`
             );
