@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}" />
+  <link rel="canonical" href="{{canonical_url}}" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="ESP32 Service Uptime Monitor" />
+  <meta property="og:title" content="{{title}}" />
+  <meta property="og:description" content="{{description}}" />
+  <meta property="og:url" content="{{canonical_url}}" />
+  <meta property="og:image" content="https://esp32-service-uptime-monitor.com/social-preview.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta property="og:image:alt" content="ESP32 Service Uptime Monitor — Standalone Hardware Watchdog" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="{{title}}" />
+  <meta name="twitter:description" content="{{description}}" />
+  <meta name="twitter:image" content="https://esp32-service-uptime-monitor.com/social-preview.png" />
+  <meta name="twitter:image:alt" content="ESP32 Service Uptime Monitor — Standalone Hardware Watchdog" />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="alternate icon" href="../favicon.ico" />
+  <link rel="alternate" type="application/yaml" href="./openapi.yaml" title="OpenAPI 3.0 Specification" />
+  <link rel="alternate" type="text/markdown" href="../llms.txt" title="LLM documentation index" />
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
+  <link rel="stylesheet" href="../styles.css" />
+  {{structured_data}}
+  {{analytics}}
+</head>
+<body>
+  {{header}}
+
+  <main class="container docs-layout">
+    <section class="markdown-body is-swagger" aria-label="Interactive OpenAPI Documentation">
+      <div id="swagger-ui"></div>
+      <noscript>
+        <div class="swagger-noscript">
+          <h1>ESP32 Service Uptime Monitor — OpenAPI 3 Specification</h1>
+          <p>Interactive Swagger UI requires JavaScript. You can download or inspect the raw machine-readable OpenAPI specification directly:</p>
+          <ul>
+            <li><a href="./openapi.yaml">OpenAPI YAML (./openapi.yaml)</a></li>
+            <li><a href="../llms.txt">LLM Documentation Index (../llms.txt)</a></li>
+            <li><a href="../">Back to Overview</a></li>
+          </ul>
+        </div>
+      </noscript>
+    </section>
+  </main>
+
+  {{footer}}
+
+  <script>
+    const themeToggle = document.getElementById("themeToggle");
+    const themeIcon = document.getElementById("themeIcon");
+    const THEME_KEY = "uptime-docs-theme";
+    const SUN_SVG = '<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>';
+    const MOON_SVG = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+
+    function getEffectiveTheme() {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (saved === "light" || saved === "dark") return saved;
+      return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+
+    function applyTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      if (themeIcon) {
+        themeIcon.innerHTML = theme === "light" ? MOON_SVG : SUN_SVG;
+      }
+    }
+
+    applyTheme(getEffectiveTheme());
+    if (themeToggle) {
+      themeToggle.addEventListener("click", () => {
+        const next = getEffectiveTheme() === "light" ? "dark" : "light";
+        localStorage.setItem(THEME_KEY, next);
+        applyTheme(next);
+      });
+    }
+  </script>
+  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js" crossorigin></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-standalone-preset.js" crossorigin></script>
+  <script>
+    window.addEventListener("load", () => {
+      window.ui = SwaggerUIBundle({
+        url: "./openapi.yaml",
+        dom_id: "#swagger-ui",
+        deepLinking: true,
+        presets: [
+          SwaggerUIBundle.presets.apis,
+          SwaggerUIStandalonePreset
+        ],
+        layout: "BaseLayout",
+        responseInterceptor: (res) => {
+          if (
+            res.url &&
+            res.url.endsWith("openapi.yaml") &&
+            window.location.protocol === "http:" &&
+            !["localhost", "127.0.0.1"].includes(window.location.hostname)
+          ) {
+            res.text = res.text.replace(
+              "default: esp32-service-uptime-monitor.local",
+              `default: ${window.location.host}`
+            );
+          }
+          return res;
+        }
+      });
+    });
+  </script>
+</body>
+</html>

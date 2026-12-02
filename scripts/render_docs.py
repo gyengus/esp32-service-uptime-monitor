@@ -70,13 +70,19 @@ def load_templates(project_dir: Path) -> dict:
         "footer": (tpl_dir / "footer.html").read_text(encoding="utf-8"),
         "analytics": (tpl_dir / "analytics.html").read_text(encoding="utf-8"),
         "doc_layout": (tpl_dir / "doc_layout.html").read_text(encoding="utf-8"),
+        "api_layout": (tpl_dir / "api_layout.html").read_text(encoding="utf-8"),
     }
 
 
-def get_header_html(tpl_header: str, active_nav: str = "", has_changelog: bool = False) -> str:
+def get_header_html(
+    tpl_header: str,
+    active_nav: str = "",
+    has_changelog: bool = False,
+    base_path: str = "./",
+) -> str:
     if has_changelog:
         active_attr = ' aria-current="page"' if active_nav == "changelog" else ""
-        nav_changelog_item = f'<a href="./changelog.html" class="nav-dropdown-item" role="menuitem"{active_attr}>Changelog</a>'
+        nav_changelog_item = f'<a href="{base_path}changelog.html" class="nav-dropdown-item" role="menuitem"{active_attr}>Changelog</a>'
     else:
         nav_changelog_item = ""
 
@@ -91,12 +97,22 @@ def get_header_html(tpl_header: str, active_nav: str = "", has_changelog: bool =
         "nav_license_attr": ' aria-current="page"' if active_nav == "license" else "",
         "nav_changelog_item": nav_changelog_item,
     }
-    return render_template(tpl_header, context)
+    rendered = render_template(tpl_header, context)
+    if base_path != "./":
+        rendered = rendered.replace('href="./', f'href="{base_path}')
+    return rendered
 
 
-def get_footer_html(tpl_footer: str, has_changelog: bool = False) -> str:
-    footer_changelog_item = '<a href="./changelog.html">Changelog</a>' if has_changelog else ""
-    return render_template(tpl_footer, {"footer_changelog_item": footer_changelog_item})
+def get_footer_html(
+    tpl_footer: str,
+    has_changelog: bool = False,
+    base_path: str = "./",
+) -> str:
+    footer_changelog_item = f'<a href="{base_path}changelog.html">Changelog</a>' if has_changelog else ""
+    rendered = render_template(tpl_footer, {"footer_changelog_item": footer_changelog_item})
+    if base_path != "./":
+        rendered = rendered.replace('href="./', f'href="{base_path}')
+    return rendered
 
 
 def sync_components_in_file(file_path: Path, header_html: str, footer_html: str, analytics_html: str) -> bool:
@@ -305,6 +321,74 @@ def render_all(project_dir: Path, output_dir: Path):
         out_file = output_dir / spec["output"]
         out_file.write_text(page_html, encoding="utf-8")
         print(f"[PRE-RENDER] {spec['source']} -> {out_file} ({len(page_html)} bytes)")
+
+    # 3. Render interactive Swagger API documentation inside the shared site frame
+    # Note: docs/api/index.html stays lightweight & standalone for the ESP32 embedded web.zip.
+    api_dir = output_dir / "api"
+    api_dir.mkdir(parents=True, exist_ok=True)
+    api_canonical = f"{SITE_BASE_URL}api/"
+    api_title = "API Documentation (Swagger UI) — ESP32 Service Uptime Monitor"
+    api_description = "Interactive OpenAPI 3 / Swagger REST API reference for ESP32 Service Uptime Monitor endpoints, configuration, monitoring, and OTA updates."
+    api_ld = {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "TechArticle",
+                "headline": api_title,
+                "description": api_description,
+                "url": api_canonical,
+                "author": {
+                    "@type": "Person",
+                    "name": "Gyengus",
+                    "url": "https://gyengus.hu/",
+                },
+                "isPartOf": {
+                    "@type": "WebSite",
+                    "name": "ESP32 Service Uptime Monitor",
+                    "url": SITE_BASE_URL,
+                },
+            },
+            {
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                    {
+                        "@type": "ListItem",
+                        "position": 1,
+                        "name": "Overview",
+                        "item": SITE_BASE_URL,
+                    },
+                    {
+                        "@type": "ListItem",
+                        "position": 2,
+                        "name": "API Documentation",
+                        "item": api_canonical,
+                    },
+                ],
+            },
+        ],
+    }
+    api_context = {
+        "title": api_title,
+        "description": api_description,
+        "canonical_url": api_canonical,
+        "structured_data": f'<script type="application/ld+json">\n  {json.dumps(api_ld, indent=2)}\n  </script>',
+        "analytics": analytics_html,
+        "header": get_header_html(
+            templates["header"],
+            active_nav="api",
+            has_changelog=has_changelog,
+            base_path="../",
+        ),
+        "footer": get_footer_html(
+            templates["footer"],
+            has_changelog=has_changelog,
+            base_path="../",
+        ),
+    }
+    api_html = render_template(templates["api_layout"], api_context)
+    api_out_file = api_dir / "index.html"
+    api_out_file.write_text(api_html, encoding="utf-8")
+    print(f"[PRE-RENDER] api_layout.html -> {api_out_file} ({len(api_html)} bytes)")
 
 
 if __name__ == "__main__":
