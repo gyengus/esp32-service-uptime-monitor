@@ -9,7 +9,143 @@
       <a href="./license.html">License</a>
       <a href="https://github.com/gyengus/esp32-service-uptime-monitor/releases" target="_blank" rel="noopener">Releases</a>
       <a href="https://github.com/gyengus/esp32-service-uptime-monitor" target="_blank" rel="noopener">GitHub</a>
+      <button type="button" id="cookieSettingsBtn" class="footer-link-btn">Cookie Settings</button>
       <span class="footer-author">Created by <a href="https://gyengus.hu/?utm_source=uptimeMonitorPage" target="_blank" rel="noopener">Gyengus</a></span>
     </div>
   </div>
 </footer>
+
+<aside
+  id="cookieConsentBanner"
+  class="cookie-banner"
+  role="region"
+  aria-labelledby="cookieConsentTitle"
+  aria-describedby="cookieConsentDesc"
+  hidden
+>
+  <div class="cookie-banner-header">
+    <span class="cookie-banner-dot" aria-hidden="true"></span>
+    <p id="cookieConsentTitle" class="cookie-banner-title">Privacy &amp; Analytics</p>
+  </div>
+  <p id="cookieConsentDesc" class="cookie-banner-text">
+    We use Google Analytics to measure traffic and improve these docs. Analytics cookies (<code>_ga</code>) are only stored if you accept &mdash; otherwise only cookieless, anonymized pings are sent.
+  </p>
+  <div class="cookie-banner-actions">
+    <button type="button" id="cookieDeclineBtn" class="btn btn-secondary btn-sm">Essential only</button>
+    <button type="button" id="cookieAcceptBtn" class="btn btn-primary btn-sm">Accept</button>
+  </div>
+</aside>
+
+<script>
+  (function () {
+    const CONSENT_KEY = "uptime-docs-consent";
+    const banner = document.getElementById("cookieConsentBanner");
+    const acceptBtn = document.getElementById("cookieAcceptBtn");
+    const declineBtn = document.getElementById("cookieDeclineBtn");
+    const settingsBtn = document.getElementById("cookieSettingsBtn");
+    if (!banner || !acceptBtn || !declineBtn) return;
+
+    let openedFromFooter = false;
+
+    function getStoredConsent() {
+      try {
+        const value = localStorage.getItem(CONSENT_KEY);
+        return value === "granted" || value === "denied" ? value : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function saveConsent(state) {
+      try {
+        localStorage.setItem(CONSENT_KEY, state);
+      } catch {
+        // Storage unavailable
+      }
+    }
+
+    function clearAnalyticsCookies() {
+      const host = window.location.hostname;
+      const parts = host.split(".");
+      const domains = ["", host];
+      if (parts.length >= 2) {
+        domains.push("." + parts.slice(-2).join("."));
+      }
+      document.cookie.split(";").forEach((entry) => {
+        const name = entry.split("=")[0].trim();
+        if (name === "_ga" || name.startsWith("_ga_") || name === "_gid") {
+          domains.forEach((domain) => {
+            const domainAttr = domain ? `; domain=${domain}` : "";
+            document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/${domainAttr}; SameSite=Lax`;
+          });
+        }
+      });
+    }
+
+    function applyConsent(state) {
+      saveConsent(state);
+      window.dataLayer = window.dataLayer || [];
+      function gtag() {
+        window.dataLayer.push(arguments);
+      }
+
+      if (state === "granted") {
+        gtag("consent", "update", {
+          analytics_storage: "granted",
+          ad_storage: "denied",
+          ad_user_data: "denied",
+          ad_personalization: "denied"
+        });
+      } else {
+        gtag("consent", "update", {
+          analytics_storage: "denied",
+          ad_storage: "denied",
+          ad_user_data: "denied",
+          ad_personalization: "denied"
+        });
+        clearAnalyticsCookies();
+      }
+
+      window.dataLayer.push({
+        event: "consent_update",
+        analytics_storage: state
+      });
+
+      banner.hidden = true;
+      if (openedFromFooter && settingsBtn) {
+        openedFromFooter = false;
+        settingsBtn.focus();
+      }
+    }
+
+    if (!getStoredConsent()) {
+      banner.hidden = false;
+    }
+
+    acceptBtn.addEventListener("click", () => applyConsent("granted"));
+    declineBtn.addEventListener("click", () => applyConsent("denied"));
+
+    if (settingsBtn) {
+      settingsBtn.addEventListener("click", () => {
+        openedFromFooter = true;
+        banner.hidden = false;
+        const current = getStoredConsent();
+        if (current === "granted") {
+          acceptBtn.focus();
+        } else {
+          declineBtn.focus();
+        }
+      });
+    }
+
+    banner.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && getStoredConsent()) {
+        banner.hidden = true;
+        if (openedFromFooter && settingsBtn) {
+          openedFromFooter = false;
+          settingsBtn.focus();
+        }
+      }
+    });
+  })();
+</script>
