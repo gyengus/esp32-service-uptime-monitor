@@ -113,7 +113,7 @@ def assemble_site(project_dir: Path, out_dir: Path) -> Path:
     render_docs.render_all(project_dir, out_dir)
 
     # 3. Copy source markdown files to content/ for fallback readers
-    for doc_name in ["README.md", "CONTRIBUTING.md", "LICENSE", "CHANGELOG.md"]:
+    for doc_name in ["README.md", "CONTRIBUTING.md", "LICENSE", "CHANGELOG.md", "PRIVACY.md"]:
         src_file = project_dir / doc_name
         if src_file.exists():
             shutil.copy2(src_file, content_dir / doc_name)
@@ -194,7 +194,7 @@ def assemble_site(project_dir: Path, out_dir: Path) -> Path:
 
 def get_watch_files(project_dir: Path):
     files = []
-    for name in ["README.md", "CONTRIBUTING.md", "LICENSE", "CHANGELOG.md"]:
+    for name in ["README.md", "CONTRIBUTING.md", "LICENSE", "CHANGELOG.md", "PRIVACY.md"]:
         f = project_dir / name
         if f.exists():
             files.append(f)

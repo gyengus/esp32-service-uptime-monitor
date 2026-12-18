@@ -1015,6 +1015,7 @@
           <option value="Commercial License" selected>Commercial License Inquiry</option>
           <option value="MSP / Client Bundling">MSP / Client Bundling</option>
           <option value="Custom Feature">Custom Feature / Integration</option>
+          <option value="Privacy / GDPR Request">Privacy / GDPR Request</option>
           <option value="General Question">General Question</option>
         </select>
       </div>
@@ -1056,6 +1057,7 @@
       <a href="./contributing.html">Contributing</a>
       <a href="./changelog.html">Changelog</a>
       <a href="./license.html">License</a>
+      <a href="./privacy.html">Privacy Policy</a>
       <a href="https://github.com/gyengus/esp32-service-uptime-monitor/releases" target="_blank" rel="noopener">Releases</a>
       <a href="https://github.com/gyengus/esp32-service-uptime-monitor" target="_blank" rel="noopener">GitHub</a>
       <button type="button" id="cookieSettingsBtn" class="footer-link-btn">Cookie Settings</button>
@@ -1077,7 +1079,7 @@
     <p id="cookieConsentTitle" class="cookie-banner-title">Privacy &amp; Analytics</p>
   </div>
   <p id="cookieConsentDesc" class="cookie-banner-text">
-    We use Google Analytics to measure traffic and improve these docs. Analytics cookies (<code>_ga</code>) are only stored if you accept &mdash; otherwise only cookieless, anonymized pings are sent.
+    We use Google Analytics to measure traffic and improve these docs. Analytics cookies (<code>_ga</code>) are only stored if you accept &mdash; otherwise only cookieless, anonymized pings are sent. Read our <a href="./privacy.html">Privacy Policy</a>.
   </p>
   <div class="cookie-banner-actions">
     <button type="button" id="cookieDeclineBtn" class="btn btn-secondary btn-sm">Essential only</button>
@@ -1311,6 +1313,10 @@
     function checkAutoOpenContact() {
       const hash = window.location.hash.toLowerCase();
       const params = new URLSearchParams(window.location.search);
+      if (params.get("contact") === "privacy") {
+        openContactModal("Privacy / GDPR Request");
+        return;
+      }
       if (
         hash === "#contact" ||
         hash === "#commercial-license" ||

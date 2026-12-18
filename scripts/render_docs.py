@@ -52,6 +52,13 @@ DOCS_CONFIG = {
         "nav_key": "license",
         "is_plain": True,
     },
+    "privacy": {
+        "source": "PRIVACY.md",
+        "output": "privacy.html",
+        "title": "Privacy Policy — ESP32 Service Uptime Monitor",
+        "description": "Privacy Policy for ESP32 Service Uptime Monitor: Google Consent Mode v2, analytics cookies, local storage, contact form processing, and GDPR rights.",
+        "nav_key": "privacy",
+    },
 }
 
 
@@ -194,6 +201,11 @@ def fix_html_links_and_alerts(html_content: str) -> str:
             a["href"] = "./changelog.html"
         elif href in ("LICENSE", "./LICENSE"):
             a["href"] = "./license.html"
+        elif href in ("PRIVACY.md", "./PRIVACY.md"):
+            a["href"] = "./privacy.html"
+        elif href.startswith(("./?", "./#")):
+            # Site-local query/hash links (e.g. ./?contact=privacy)
+            pass
         elif href in ("docs/api/index.html", "./docs/api/index.html", "docs/api/"):
             a["href"] = "./api/"
         elif href.startswith("docs/api/"):

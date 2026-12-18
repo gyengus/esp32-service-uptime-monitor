@@ -41,4 +41,5 @@
 - [Contributing & Build Guide (HTML)](https://esp32-service-uptime-monitor.com/contributing.html) | [Raw Markdown](https://esp32-service-uptime-monitor.com/content/CONTRIBUTING.md): PlatformIO build flags, release mode (`RELEASE=1`), OTA targets, and test suites.
 - [Changelog (HTML)](https://esp32-service-uptime-monitor.com/changelog.html) | [Raw Markdown](https://esp32-service-uptime-monitor.com/content/CHANGELOG.md): Version release notes and commit history.
 - [License (HTML)](https://esp32-service-uptime-monitor.com/license.html) | [Raw Text](https://esp32-service-uptime-monitor.com/content/LICENSE): Dual License — free forever for personal/homelab use; 30-day free trial and paid commercial license for organizations/MSPs.
+- [Privacy Policy (HTML)](https://esp32-service-uptime-monitor.com/privacy.html) | [Raw Markdown](https://esp32-service-uptime-monitor.com/content/PRIVACY.md): Website privacy policy covering Google Consent Mode v2, analytics cookies, local storage, contact form processing, and GDPR rights.
 - [GitHub Repository](https://github.com/gyengus/esp32-service-uptime-monitor): Source code, issue tracker, and binary releases.
