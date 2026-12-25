@@ -997,7 +997,6 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
     });
 
     it('handles health check timeout reaching maximum attempts', async () => {
-      vi.useFakeTimers();
       const origLocation = window.location;
       delete window.location;
       window.location = { href: '/config.html' };
@@ -1029,25 +1028,28 @@ describe('Uptime Monitor Web UI - app.config.js', () => {
       const origXHR = globalThis.XMLHttpRequest;
       globalThis.XMLHttpRequest = vi.fn().mockImplementation(function() { return mockXHR; });
 
-      const mockBin = new File(['firmware'], 'firmware.bin', { type: 'application/octet-stream' });
-      $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [mockBin] } }));
+      try {
+        const mockBin = new File(['firmware'], 'firmware.bin', { type: 'application/octet-stream' });
+        $('#firmwareBinaryFile').trigger($.Event('change', { target: { files: [mockBin] } }));
 
-      // Flush async crypto promises under fake timers
-      await vi.advanceTimersByTimeAsync(100);
+        // Wait for async crypto challenge/signature calls to complete and trigger upload
+        await vi.waitFor(() => {
+          expect(mockXHR.send).toHaveBeenCalled();
+        });
 
-      // Complete 6s reboot timer
-      await vi.advanceTimersByTimeAsync(6000);
+        // Complete 6s reboot timer
+        vi.advanceTimersByTime(6000);
 
-      // Advance through 21 failed health check attempts (each 1500ms)
-      for (let i = 0; i < 22; i++) {
-        vi.advanceTimersByTime(1500);
+        // Advance through 21 failed health check attempts (each 1500ms)
+        for (let i = 0; i < 22; i++) {
+          vi.advanceTimersByTime(1500);
+        }
+
+        expect(window.location.href).toBe('/');
+      } finally {
+        globalThis.XMLHttpRequest = origXHR;
+        window.location = origLocation;
       }
-
-      expect(window.location.href).toBe('/');
-
-      globalThis.XMLHttpRequest = origXHR;
-      window.location = origLocation;
-      vi.useRealTimers();
     });
 
     it('handles showError with unparseable responseText', () => {
