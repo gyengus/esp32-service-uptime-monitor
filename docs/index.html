@@ -1285,6 +1285,7 @@
     const submitBtnText = submitContactBtn ? submitContactBtn.querySelector(".btn-text") : null;
     const submitBtnLoading = submitContactBtn ? submitContactBtn.querySelector(".btn-loading") : null;
     const CONTACT_ENDPOINT = "https://europe-west1-global-sign-160507.cloudfunctions.net/contactForm";
+    let contactFormLoadedAt = Date.now();
 
     function openContactModal(inquiryType = "Commercial License") {
       if (!contactModal) return;
@@ -1295,6 +1296,7 @@
       contactStatus.className = "form-status hidden";
       contactStatus.textContent = "";
       if (typeof contactModal.showModal === "function") {
+        contactFormLoadedAt = Date.now();
         contactModal.showModal();
         const firstInput = contactModal.querySelector("input:not([tabindex='-1'])");
         if (firstInput) firstInput.focus();
@@ -1383,7 +1385,8 @@
           name: name,
           email: email,
           message: rawMessage,
-          botcheck: botcheck
+          botcheck: botcheck,
+          formLoadedAt: contactFormLoadedAt
         };
 
         try {
@@ -1401,6 +1404,7 @@
             contactStatus.textContent = "Thank you! Your message has been sent successfully. We'll be in touch soon.";
             contactStatus.className = "form-status alert-success";
             contactForm.reset();
+            contactFormLoadedAt = Date.now();
             trackEvent("commercial_inquiry_sent", { inquiry_type: inquiryType });
             setTimeout(() => {
               closeContactModalDialog();
